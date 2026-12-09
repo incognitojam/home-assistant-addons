@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.44
+
+### Maintenance
+- Update the pinned Codex CLI fallback to 0.175.0.
+
 ## 0.2.43
 
 ### Maintenance
