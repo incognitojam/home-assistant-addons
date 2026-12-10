@@ -18,3 +18,9 @@ configuration:
       approves or denies each action), acceptEdits (auto-accept file edits),
       default (prompt before risky actions), or plan (read-only). You can still
       switch modes mid-session with Shift+Tab.
+  claude_code_oauth_token:
+    name: Long-lived Claude token
+    description: >-
+      Optional token from claude setup-token. Signs Claude in without /login
+      and without access to claude.ai connectors or Remote Control. Leave empty
+      to use /login. Accepts a !secret reference.

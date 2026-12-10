@@ -7,6 +7,7 @@ import { defineConfig, devices } from '@playwright/test';
 //   claude-launch      AUTO_LAUNCH_CLAUDE=true, checks the real Claude binary
 //                      starts; its @network test needs internet access
 //   ingress-only       the default mode refuses clients other than ingress
+//   oauth-token        the long-lived token option, checked from startup logs
 //
 // IMAGE selects the add-on image under test (default local/claude-terminal:test).
 const terminalSpecs = ['startup.spec.mjs', 'terminal.spec.mjs', 'refresh.spec.mjs', 'fidelity.spec.mjs'];
@@ -67,6 +68,10 @@ export default defineConfig({
         {
             name: 'ingress-only',
             testMatch: 'ingress-only.spec.mjs',
+        },
+        {
+            name: 'oauth-token',
+            testMatch: 'oauth-token.spec.mjs',
         },
     ],
 });

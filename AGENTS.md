@@ -13,7 +13,7 @@ Both add-ons have `config.yaml` (Supervisor manifest, options and defaults), `Do
   - `build.yaml` lists the per-arch base images.
   - `scripts/` contains the session picker and the build-time ttyd index patch that adds mobile input hints.
   - `tests/` contains the Playwright end-to-end tests.
-  - The options are `auto_launch_claude`, `auto_update_claude` and `permission_mode`; `translations/en.yaml` holds their names and descriptions.
+  - The options are `auto_launch_claude`, `auto_update_claude`, `permission_mode` and `claude_code_oauth_token`; `translations/en.yaml` holds their names and descriptions.
 - `codex-terminal/`
   - The `Dockerfile` pins its own multi-arch base image, the Codex release (`CODEX_RELEASE`) and `BUILD_VERSION`.
   - `codex-auth-launcher.sh` is the login menu shown before Codex starts.
@@ -41,7 +41,7 @@ docker run -d --name codex-dev -p 127.0.0.1:7682:7681 -e INGRESS_ONLY=false \
   -v "$PWD/config/codex-data:/data" -v "$PWD/config/ha:/config" local/codex-terminal:test
 ```
 
-`config/` is git-ignored. Open http://localhost:7681 and check `docker logs <name>`. `INGRESS_ONLY=false` lets the published port through; without it, both add-ons refuse every client but ingress (see `forward_web_terminal` in `run.sh`). There is no Supervisor locally, so `ha` commands, `http://supervisor/...` calls and `bashio::config` all fail. claude-terminal reads its options through `get_addon_option` in `run.sh`: an environment override (`AUTO_LAUNCH_CLAUDE=true|false`, `AUTO_UPDATE_CLAUDE=true|false`, `PERMISSION_MODE=default|acceptEdits|auto|plan`) takes precedence, otherwise the default applies. If an override is unset, the log shows harmless "Failed to get addon config" errors.
+`config/` is git-ignored. Open http://localhost:7681 and check `docker logs <name>`. `INGRESS_ONLY=false` lets the published port through; without it, both add-ons refuse every client but ingress (see `forward_web_terminal` in `run.sh`). There is no Supervisor locally, so `ha` commands, `http://supervisor/...` calls and `bashio::config` all fail. claude-terminal reads its options through `get_addon_option` in `run.sh`: an environment override (`AUTO_LAUNCH_CLAUDE=true|false`, `AUTO_UPDATE_CLAUDE=true|false`, `PERMISSION_MODE=default|acceptEdits|auto|plan`, `CLAUDE_CODE_OAUTH_TOKEN=<token>`) takes precedence, otherwise the default applies. If an override is unset, the log shows harmless "Failed to get addon config" errors.
 
 To lint the Dockerfiles, run the same hadolint version as CI:
 

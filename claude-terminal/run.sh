@@ -216,6 +216,38 @@ configure_permission_mode() {
     fi
 }
 
+# Authenticate Claude with a long-lived token from `claude setup-token`, if set.
+#
+# The token is exported, never logged or passed on a command line, so it
+# reaches Claude only through the terminal session's environment. Claude ranks
+# CLAUDE_CODE_OAUTH_TOKEN above credentials saved by /login.
+configure_oauth_token() {
+    local token credentials
+    token=$(get_addon_option 'claude_code_oauth_token' '' "${CLAUDE_CODE_OAUTH_TOKEN:-}")
+    # A failed Supervisor read must not silently fall back to /login. Supervisor
+    # also writes the resolved options to /data/options.json at start.
+    if [ -z "$token" ]; then
+        token=$(jq -r '.claude_code_oauth_token // empty' /data/options.json 2>/dev/null) || true
+    fi
+    # Drop whitespace pasted with the token, including where it wrapped.
+    token="${token//[[:space:]]/}"
+
+    if [ -z "$token" ]; then
+        bashio::log.info "Claude authentication: /login (no long-lived token set)"
+        return 0
+    fi
+
+    export CLAUDE_CODE_OAUTH_TOKEN="$token"
+    bashio::log.info "Claude authentication: long-lived token from claude_code_oauth_token"
+
+    # A saved /login credential is unused while the token is set but keeps its
+    # full access, including claude.ai connectors, until the user logs out.
+    credentials="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json"
+    if jq -e '.claudeAiOauth' "$credentials" >/dev/null 2>&1; then
+        bashio::log.warning "A /login credential is still saved in ${credentials}. Run 'claude auth logout' in the terminal to remove it"
+    fi
+}
+
 # Verify required tools are available (installed at build time)
 install_tools() {
     bashio::log.info "Verifying tools..."
@@ -381,6 +413,7 @@ main() {
 
     init_environment
     configure_permission_mode
+    configure_oauth_token
     install_tools
     install_claude_context
     setup_session_picker
