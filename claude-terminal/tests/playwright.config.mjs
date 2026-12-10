@@ -6,6 +6,7 @@ import { defineConfig, devices } from '@playwright/test';
 //   iphone / pixel     phone emulation: WebKit for iPhone, Chromium for Pixel
 //   claude-launch      AUTO_LAUNCH_CLAUDE=true, checks the real Claude binary
 //                      starts; its @network test needs internet access
+//   ingress-only       the default mode refuses clients other than ingress
 //
 // IMAGE selects the add-on image under test (default local/claude-terminal:test).
 const terminalSpecs = ['startup.spec.mjs', 'terminal.spec.mjs', 'refresh.spec.mjs', 'fidelity.spec.mjs'];
@@ -62,6 +63,10 @@ export default defineConfig({
             name: 'claude-launch',
             testMatch: 'claude-launch.spec.mjs',
             use: { ...devices['Desktop Chrome'], access: 'ingress' },
+        },
+        {
+            name: 'ingress-only',
+            testMatch: 'ingress-only.spec.mjs',
         },
     ],
 });

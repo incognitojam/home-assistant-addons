@@ -4,6 +4,7 @@ set -e
 set -o pipefail
 
 readonly PORT=7681
+readonly TTYD_SOCKET=/run/ttyd.sock
 
 init_environment() {
     local data_home="/data/home"
@@ -169,7 +170,7 @@ verify_tools() {
     local missing=false
     local tool
 
-    for tool in codex-auth-launcher ttyd ha git jq node npm reset-codex-version rg; do
+    for tool in codex-auth-launcher ttyd socat ha git jq node npm reset-codex-version rg; do
         if ! command -v "${tool}" >/dev/null 2>&1; then
             bashio::log.error "Required tool not found: ${tool}"
             missing=true
@@ -266,11 +267,28 @@ start_web_terminal() {
 
     cd /config
 
+    rm -f "${TTYD_SOCKET}"
+    forward_web_terminal
     exec /usr/bin/ttyd \
-        --port "${PORT}" \
-        --interface 0.0.0.0 \
+        --interface "${TTYD_SOCKET}" \
         --writable \
         /bin/bash -lc "cd /config && exec /usr/local/bin/codex-auth-launcher"
+}
+
+# ttyd cannot filter clients by address, so it listens on a UNIX socket and
+# socat forwards the ingress port to it, accepting only Supervisor's ingress
+# proxy (172.30.32.2), not other apps on the hassio network. INGRESS_ONLY=false
+# accepts any client for local Docker runs and tests, which reach the port from
+# the Docker gateway; app options cannot set it.
+# socat runs in the background rather than ttyd, because a background job of
+# this script ignores SIGINT and SIGQUIT, and ttyd's terminals would inherit it.
+forward_web_terminal() {
+    local range=",range=172.30.32.2/32"
+    if [ "${INGRESS_ONLY:-}" = "false" ]; then
+        bashio::log.warning "INGRESS_ONLY=false: the web terminal accepts connections from any address"
+        range=""
+    fi
+    socat "TCP4-LISTEN:${PORT},fork,reuseaddr${range}" "UNIX-CONNECT:${TTYD_SOCKET}" &
 }
 
 main() {

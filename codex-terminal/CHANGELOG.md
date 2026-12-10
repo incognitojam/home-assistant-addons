@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.46
+
+### Security
+- Accept web terminal connections only from Home Assistant's ingress proxy. Other apps on your Home Assistant host could open the terminal directly over Home Assistant's internal network, skipping the administrator check. The sidebar panel and **OPEN WEB UI** work as before.
+
 ## 0.2.45
 
 ### Security

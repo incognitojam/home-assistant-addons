@@ -33,15 +33,15 @@ Use Docker; on macOS, OrbStack provides `docker`. For claude-terminal, build wit
 ```bash
 docker build --build-arg BUILD_FROM=ghcr.io/home-assistant/aarch64-base:3.22 -t local/claude-terminal:test ./claude-terminal
 docker run -d --name claude-dev -p 127.0.0.1:7681:7681 \
-  -e AUTO_LAUNCH_CLAUDE=false -e AUTO_UPDATE_CLAUDE=false -e PERMISSION_MODE=default \
+  -e INGRESS_ONLY=false -e AUTO_LAUNCH_CLAUDE=false -e AUTO_UPDATE_CLAUDE=false -e PERMISSION_MODE=default \
   -v "$PWD/config/claude-data:/data" -v "$PWD/config/ha:/config" local/claude-terminal:test
 
 docker build -t local/codex-terminal:test ./codex-terminal   # ignores BUILD_FROM
-docker run -d --name codex-dev -p 127.0.0.1:7682:7681 \
+docker run -d --name codex-dev -p 127.0.0.1:7682:7681 -e INGRESS_ONLY=false \
   -v "$PWD/config/codex-data:/data" -v "$PWD/config/ha:/config" local/codex-terminal:test
 ```
 
-`config/` is git-ignored. Open http://localhost:7681 and check `docker logs <name>`. There is no Supervisor locally, so `ha` commands, `http://supervisor/...` calls and `bashio::config` all fail. claude-terminal reads its options through `get_addon_option` in `run.sh`: an environment override (`AUTO_LAUNCH_CLAUDE=true|false`, `AUTO_UPDATE_CLAUDE=true|false`, `PERMISSION_MODE=default|acceptEdits|auto|plan`) takes precedence, otherwise the default applies. If an override is unset, the log shows harmless "Failed to get addon config" errors.
+`config/` is git-ignored. Open http://localhost:7681 and check `docker logs <name>`. `INGRESS_ONLY=false` lets the published port through; without it, both add-ons refuse every client but ingress (see `forward_web_terminal` in `run.sh`). There is no Supervisor locally, so `ha` commands, `http://supervisor/...` calls and `bashio::config` all fail. claude-terminal reads its options through `get_addon_option` in `run.sh`: an environment override (`AUTO_LAUNCH_CLAUDE=true|false`, `AUTO_UPDATE_CLAUDE=true|false`, `PERMISSION_MODE=default|acceptEdits|auto|plan`) takes precedence, otherwise the default applies. If an override is unset, the log shows harmless "Failed to get addon config" errors.
 
 To lint the Dockerfiles, run the same hadolint version as CI:
 

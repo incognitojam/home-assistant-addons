@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.9.6
+
+### 🔒 Security
+- **Terminal accepts only ingress connections**: Other add-ons on your Home Assistant host could open the terminal directly over Home Assistant's internal network, skipping the administrator check. The terminal now accepts connections only from Home Assistant's ingress proxy. The sidebar panel and **OPEN WEB UI** work as before.
+
 ## 1.9.5
 
 ### 🔒 Security

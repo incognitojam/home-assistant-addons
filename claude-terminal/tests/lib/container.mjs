@@ -36,8 +36,10 @@ export class AddonContainer {
         this.baseUrl = undefined;
     }
 
-    async start({ timeout = 60_000 } = {}) {
-        const envArgs = Object.entries(this.env).flatMap(([key, value]) => ['--env', `${key}=${value}`]);
+    async start({ timeout = 60_000, waitForHttp = true } = {}) {
+        // Published ports arrive from the Docker gateway, not ingress.
+        const env = { INGRESS_ONLY: 'false', ...this.env };
+        const envArgs = Object.entries(env).flatMap(([key, value]) => ['--env', `${key}=${value}`]);
         // Publishing to an empty host port lets Docker pick a free one, so
         // parallel workers and other local containers never clash.
         await docker(
@@ -52,7 +54,7 @@ export class AddonContainer {
         this.baseUrl = `http://127.0.0.1:${hostPort}`;
 
         await this.waitForLog(this.readyLog, { timeout });
-        await this.waitForHttp({ timeout });
+        if (waitForHttp) await this.waitForHttp({ timeout });
     }
 
     async logs() {

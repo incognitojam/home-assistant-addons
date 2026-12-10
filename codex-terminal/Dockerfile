@@ -2,7 +2,7 @@ FROM ghcr.io/home-assistant/base:3.24-2026.06.1
 
 ARG BUILD_FROM
 ARG BUILD_ARCH
-ARG BUILD_VERSION=0.2.45
+ARG BUILD_VERSION=0.2.46
 ARG CLI_VERSION=5.2.0
 ARG CODEX_RELEASE=0.175.0
 ARG TARGETARCH
@@ -33,6 +33,7 @@ RUN apk add --no-cache \
     python3 \
     ripgrep \
     sed \
+    socat \
     sqlite \
     ttyd
 

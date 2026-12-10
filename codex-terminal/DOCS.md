@@ -55,7 +55,7 @@ Earlier versions installed this guidance at `/config/AGENTS.md`. On startup, the
 
 ## Terminal
 
-The web terminal is served by `ttyd` and is available only through Home Assistant ingress: the sidebar panel or **OPEN WEB UI**. Both require a Home Assistant administrator login. The app publishes no host port.
+The web terminal is served by `ttyd` and is available only through Home Assistant ingress: the sidebar panel or **OPEN WEB UI**. Both require a Home Assistant administrator login. The app publishes no host port, and it accepts terminal connections only from the address of Home Assistant's ingress proxy, so other apps cannot connect to the terminal directly.
 
 ## Architectures
 
