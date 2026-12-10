@@ -5,7 +5,7 @@
 1. In Home Assistant, open **Settings → Apps → App Store** (called **Add-ons** on older versions).
 2. Open the three-dot menu, choose **Repositories**, and add `https://github.com/incognitojam/home-assistant-addons`.
 3. Install **Claude Code**, start it, and select **OPEN WEB UI** or its sidebar panel.
-4. Follow Claude's onboarding and sign-in prompts in the terminal, opening the login link in your browser when asked. Authentication is handled by Claude itself.
+4. Follow Claude's onboarding and sign-in prompts in the terminal, opening the login link in your browser when asked. Authentication is handled by Claude itself. To sign in without giving the add-on access to your claude.ai connectors, use a [long-lived token](#long-lived-token) instead.
 
 The terminal starts in `/config` and launches Claude by default. The add-on gives Claude Home Assistant-specific context and includes the Home Assistant CLI. To use a plain shell, disable `auto_launch_claude`, save, restart the add-on, and choose **Drop to bash shell**.
 
@@ -18,8 +18,28 @@ Set these in the add-on's **Configuration** tab, then save and restart:
 | `auto_launch_claude` | `true` | Launch Claude whenever a terminal opens. When disabled, show the session picker. |
 | `auto_update_claude` | `true` | Enable Claude's native background updater; a downloaded version takes effect on the next Claude launch. Disabling sets `DISABLE_AUTOUPDATER=1`; it does not roll back a version already installed in persistent storage. |
 | `permission_mode` | `auto` | Set Claude's `permissions.defaultMode` at add-on startup for automatic, picker, and manual launches. Choose `auto`, `acceptEdits`, `default`, or `plan`. |
+| `claude_code_oauth_token` | empty | Sign Claude in with a [long-lived token](#long-lived-token) instead of `/login`. Leave empty to use `/login`. |
 
 Permission modes: `auto` uses an AI classifier to approve or deny actions; `acceptEdits` automatically accepts file edits; `default` prompts before risky actions; `plan` is read-only planning. The add-on opts into auto mode, and availability depends on your Claude account/model. Use `default` if you prefer to approve actions yourself. **Shift+Tab** changes modes within a session.
+
+## Long-lived token
+
+By default you sign in with `/login`, which also lets Claude use your [claude.ai connectors](https://code.claude.com/docs/en/mcp#use-mcp-servers-from-claude-ai), such as Gmail or Google Drive. Any Home Assistant administrator can open this terminal and use them. A token from [`claude setup-token`](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token) uses your subscription without that access: it can't fetch claude.ai connectors, start Remote Control sessions, or use other features that need a claude.ai login, such as `/schedule`. MCP servers you configure in the add-on still work. It needs a Pro, Max, Ultra, Team, or Enterprise plan and lasts one year.
+
+1. Run `claude setup-token` on any computer with Claude Code, or in this add-on's shell. Approve access in the browser and copy the token it prints. The token isn't saved anywhere, so copy it now.
+2. Paste it into `claude_code_oauth_token` in the **Configuration** tab, or store it in `/config/secrets.yaml` and enter `!secret claude_code_oauth_token` (the name of your secret) instead. Spaces copied with the token, for example where it wrapped in the terminal, are removed. Save and restart the add-on.
+3. If you signed in with `/login` before, run `claude auth logout` in the add-on's shell. Claude uses the token instead, but the saved login keeps its full access until removed, and the add-on log warns at startup while it exists. Don't run `/login` while the token is set: it switches that session back to a full login and saves it again.
+4. In Claude, `/status` should show `Auth token: CLAUDE_CODE_OAUTH_TOKEN`, `/mcp` should list no claude.ai connectors, and `/remote-control` should refuse.
+
+When the token expires, create a new one and replace it. To return to `/login`, clear the option, save, restart, and run `/login`.
+
+Where the token is stored:
+
+- **Configuration tab**: the field is masked, but Supervisor stores the value with the add-on's options, and Home Assistant administrators and add-ons with manager or admin Supervisor access can read it.
+- **`!secret`**: Supervisor 2026.09.3 or later stores only the reference; older versions may also store the value itself. The token stays in `/config/secrets.yaml`, which this terminal and Claude can read like the rest of `/config`.
+- **Either way**: Supervisor writes the value to `/data/options.json` when the add-on starts, and it is in the environment of every terminal session, so commands such as `env` print it. Add-on backups include `/data/options.json`, and Home Assistant backups include `secrets.yaml`, so protect backups with encryption.
+
+The add-on doesn't log the token or put it on any command line.
 
 ## Session picker and shell
 
@@ -74,7 +94,7 @@ Review edits before applying them. From the shell, `ha core check` validates HA 
 ## Troubleshooting
 
 - **Terminal will not load:** check that the add-on is running and inspect its **Logs** tab. The terminal is only served through ingress (the sidebar panel or **OPEN WEB UI**).
-- **Sign-in or API errors:** follow Claude's login prompts and check internet connectivity. From the shell, `claude auth --help` shows the installed CLI's authentication commands. Authentication belongs to Claude, not a separate add-on helper.
+- **Sign-in or API errors:** follow Claude's login prompts and check internet connectivity. With `claude_code_oauth_token` set, a wrong or expired token still starts Claude and fails on the first message, for example `API Error: 401 OAuth access token is invalid.` Ignore its hint to run `/login`: replace the token with a new one from `claude setup-token`, or clear the option to use `/login`. From the shell, `claude auth --help` shows the installed CLI's authentication commands. Authentication belongs to Claude, not a separate add-on helper.
 - **Unexpected permission mode:** confirm the option, save, and restart; inspect the add-on logs for the selected mode or a settings-write warning. Startup reapplies the configured default.
 - **Claude version does not change:** check `auto_update_claude` and the startup log. The native updater runs in the background; after it installs an update, exit Claude with `/exit` and reconnect to start the new version. Refreshing alone resumes the running version. Run `claude --version` and `claude doctor` from the shell to check the selected version and installation health. Older add-on launchers are migrated to the bundled version once; Claude then selects updates according to its configured release channel. An already downloaded newer file is not automatically selected during migration, and disabling auto-update keeps the selected version.
 

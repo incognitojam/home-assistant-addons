@@ -1,7 +1,7 @@
 ---
 name: "Claude Code"
 description: "Terminal interface for Anthropic's Claude Code CLI with persistent auth"
-version: "1.9.6"
+version: "1.10.0"
 image: "ghcr.io/incognitojam/{arch}-claude-terminal"
 slug: "claude_terminal"
 init: false
@@ -35,10 +35,12 @@ options:
   auto_launch_claude: true
   auto_update_claude: true
   permission_mode: auto
+  claude_code_oauth_token: ""
 schema:
   auto_launch_claude: bool?
   auto_update_claude: bool?
   permission_mode: list(default|acceptEdits|auto|plan)?
+  claude_code_oauth_token: password?
 
 # Volume mappings for file access
 map:

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.10.0
+
+### 🛠️ Improvements
+- **Sign in without claude.ai connectors**: The new optional `claude_code_oauth_token` option signs Claude in with a long-lived token from `claude setup-token`, which can't fetch claude.ai connectors such as Gmail or Google Drive. The field is masked and accepts a `!secret` reference. Leave it empty to keep using `/login`. See the Documentation tab.
+
 ## 1.9.6
 
 ### 🔒 Security
