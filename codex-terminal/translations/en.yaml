@@ -1,3 +1,0 @@
----
-network:
-  7681/tcp: "Optional direct web terminal port for local development (not required for ingress)"

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.45
+
+### Security
+- Remove the optional, unauthenticated direct web terminal port (`7681/tcp`). The terminal is only reachable through the sidebar panel (or **OPEN WEB UI**), which requires a Home Assistant administrator. If you had enabled the port, it stops working after this update; use the sidebar panel instead.
+
 ## 0.2.44
 
 ### Maintenance

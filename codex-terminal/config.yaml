@@ -1,7 +1,7 @@
 ---
 name: "Codex for Home Assistant"
 description: "Terminal interface for OpenAI Codex CLI with Home Assistant tools"
-version: "0.2.44"
+version: "0.2.45"
 image: "ghcr.io/incognitojam/{arch}-codex-terminal"
 slug: "codex_terminal"
 init: false
@@ -18,10 +18,12 @@ panel_icon: mdi:code-braces
 panel_title: "Codex"
 panel_admin: true
 
-ports:
-  7681/tcp: null
-ports_description:
-  7681/tcp: "Optional direct web terminal port for local development (not required for ingress)"
+# No host ports: the terminal is reachable only through ingress, where
+# panel_admin applies. Keep this explicit empty map rather than deleting the
+# key: when `ports` is absent, Supervisor publishes any port mapping a user saved
+# earlier; when it is present (even empty), Supervisor 2026.07.4+ publishes only
+# saved mappings for declared ports, so a previously enabled 7681 is dropped.
+ports: {}
 
 options: {}
 schema: {}
@@ -37,4 +39,3 @@ homeassistant_api: true
 auth_api: true
 
 startup: services
-webui: http://[HOST]:[PORT:7681]/

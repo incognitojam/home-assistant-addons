@@ -1,7 +1,7 @@
 ---
 name: "Claude Code"
 description: "Terminal interface for Anthropic's Claude Code CLI with persistent auth"
-version: "1.9.4"
+version: "1.9.5"
 image: "ghcr.io/incognitojam/{arch}-claude-terminal"
 slug: "claude_terminal"
 init: false
@@ -21,11 +21,12 @@ panel_icon: mdi:robot-excited-outline
 panel_title: "Claude Code"
 panel_admin: true
 
-# Port configuration
-ports:
-  7681/tcp: null
-ports_description:
-  7681/tcp: "Optional unauthenticated direct terminal port (not needed for the sidebar panel)"
+# No host ports: the terminal is reachable only through ingress, where
+# panel_admin applies. Keep this explicit empty map rather than deleting the
+# key: when `ports` is absent, Supervisor publishes any port mapping a user saved
+# earlier; when it is present (even empty), Supervisor 2026.07.4+ publishes only
+# saved mappings for declared ports, so a previously enabled 7681 is dropped.
+ports: {}
 
 # Add-on configuration options
 # Defaults live here (these are the values applied to new and upgrading
@@ -51,6 +52,3 @@ auth_api: true
 
 # Service startup configuration
 startup: services
-
-# Web UI access URL
-webui: http://[HOST]:[PORT:7681]/

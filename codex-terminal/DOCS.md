@@ -55,7 +55,7 @@ Earlier versions installed this guidance at `/config/AGENTS.md`. On startup, the
 
 ## Terminal
 
-The web terminal is served by `ttyd` and is available through Home Assistant ingress. The direct host port is disabled by default because ingress is the normal authenticated entry point. For local development, you can explicitly map container port `7681/tcp` to a host port in the app network settings.
+The web terminal is served by `ttyd` and is available only through Home Assistant ingress: the sidebar panel or **OPEN WEB UI**. Both require a Home Assistant administrator login. The app publishes no host port.
 
 ## Architectures
 
@@ -71,5 +71,3 @@ Other architectures are not included because the Codex npm package supports Linu
 Codex can edit files in `/config` and can run commands inside this app container. Only run tasks you trust and review changes before restarting Home Assistant.
 
 Codex credentials are stored in the app's persistent `/data/.codex` directory and are included in Home Assistant backups.
-
-Do not expose the direct web terminal port on untrusted networks. When direct port mapping is enabled, requests go to `ttyd` without Home Assistant ingress checks.
