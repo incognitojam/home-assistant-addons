@@ -46,7 +46,7 @@ Refreshing or closing the page, or an ingress reconnect, leaves the terminal run
 
 ## Network and security
 
-The terminal is available only through Home Assistant ingress: the sidebar panel or **OPEN WEB UI**. Both require a Home Assistant administrator login. The add-on publishes no host port.
+The terminal is available only through Home Assistant ingress: the sidebar panel or **OPEN WEB UI**. Both require a Home Assistant administrator login. The add-on publishes no host port, and it accepts terminal connections only from the address of Home Assistant's ingress proxy, so other add-ons cannot connect to the terminal directly.
 
 Claude can read and change your live HA configuration and use HA APIs. Back up before major edits, review proposed changes, and avoid putting secrets into prompts unnecessarily.
 

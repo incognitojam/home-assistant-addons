@@ -4,6 +4,8 @@
 set -e
 set -o pipefail
 
+readonly TTYD_SOCKET=/run/ttyd.sock
+
 # Read an add-on option with a robust fallback.
 #
 # In a real Home Assistant install, options come from the Supervisor API via
@@ -345,14 +347,32 @@ start_web_terminal() {
         bashio::log.warning "Patched ttyd index not found; falling back to bundled terminal UI"
     fi
     
+    rm -f "$TTYD_SOCKET"
+    forward_web_terminal "${port}"
+
     # Each connection attaches to one shared tmux session, so a browser refresh
     # or ingress reconnect resumes the running session instead of killing it.
     exec ttyd \
-        --port "${port}" \
-        --interface 0.0.0.0 \
+        --interface "$TTYD_SOCKET" \
         "${ttyd_index_args[@]}" \
         --writable \
         /opt/scripts/attach-session.sh "$launch_command"
+}
+
+# ttyd cannot filter clients by address, so it listens on a UNIX socket and
+# socat forwards the ingress port to it, accepting only Supervisor's ingress
+# proxy (172.30.32.2), not other apps on the hassio network. INGRESS_ONLY=false
+# accepts any client for local Docker runs and tests, which reach the port from
+# the Docker gateway; add-on options cannot set it.
+# socat runs in the background rather than ttyd, because a background job of
+# this script ignores SIGINT and SIGQUIT, and ttyd's terminals would inherit it.
+forward_web_terminal() {
+    local range=",range=172.30.32.2/32"
+    if [ "${INGRESS_ONLY:-}" = "false" ]; then
+        bashio::log.warning "INGRESS_ONLY=false: the web terminal accepts connections from any address"
+        range=""
+    fi
+    socat "TCP4-LISTEN:$1,fork,reuseaddr${range}" "UNIX-CONNECT:${TTYD_SOCKET}" &
 }
 
 # Main execution
