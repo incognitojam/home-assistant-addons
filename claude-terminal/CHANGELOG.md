@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.9.5
+
+### 🔒 Security
+- **Removed the direct terminal port**: The optional, unauthenticated `7681/tcp` host port is gone, so the terminal is only reachable through the sidebar panel (or **OPEN WEB UI**), which requires a Home Assistant administrator. If you had enabled the port, it stops working after this update; use the sidebar panel instead.
+
 ## 1.9.4
 
 ### 🛠️ Improvements

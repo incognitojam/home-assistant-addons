@@ -46,9 +46,7 @@ Refreshing or closing the page, or an ingress reconnect, leaves the terminal run
 
 ## Network and security
 
-Use the sidebar panel or **OPEN WEB UI** through Home Assistant ingress, protected by your Home Assistant login. No host port is required.
-
-The optional `7681/tcp` host port in **Network** settings is disabled by default. Enabling it exposes an **unauthenticated root terminal**, including your HA configuration and the add-on's manager-level Supervisor access; Claude sign-in does not protect the terminal. Existing installations keep saved ports across updates: clear any `7681/tcp` host port, save, and restart to disable direct access.
+The terminal is available only through Home Assistant ingress: the sidebar panel or **OPEN WEB UI**. Both require a Home Assistant administrator login. The add-on publishes no host port.
 
 Claude can read and change your live HA configuration and use HA APIs. Back up before major edits, review proposed changes, and avoid putting secrets into prompts unnecessarily.
 
@@ -75,7 +73,7 @@ Review edits before applying them. From the shell, `ha core check` validates HA 
 
 ## Troubleshooting
 
-- **Terminal will not load:** check that the add-on is running and inspect its **Logs** tab. Use ingress; a host port is unnecessary.
+- **Terminal will not load:** check that the add-on is running and inspect its **Logs** tab. The terminal is only served through ingress (the sidebar panel or **OPEN WEB UI**).
 - **Sign-in or API errors:** follow Claude's login prompts and check internet connectivity. From the shell, `claude auth --help` shows the installed CLI's authentication commands. Authentication belongs to Claude, not a separate add-on helper.
 - **Unexpected permission mode:** confirm the option, save, and restart; inspect the add-on logs for the selected mode or a settings-write warning. Startup reapplies the configured default.
 - **Claude version does not change:** check `auto_update_claude` and the startup log. The native updater runs in the background; after it installs an update, exit Claude with `/exit` and reconnect to start the new version. Refreshing alone resumes the running version. Run `claude --version` and `claude doctor` from the shell to check the selected version and installation health. Older add-on launchers are migrated to the bundled version once; Claude then selects updates according to its configured release channel. An already downloaded newer file is not automatically selected during migration, and disabling auto-update keeps the selected version.

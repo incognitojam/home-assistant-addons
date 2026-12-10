@@ -7,13 +7,13 @@ This repository is a Home Assistant add-on repository (`repository.yaml`) with t
 
 ## Layout
 
-Both add-ons have `config.yaml` (Supervisor manifest, options and defaults), `Dockerfile`, `run.sh` (startup), `DOCS.md` (the documentation Home Assistant shows), `README.md`, `CHANGELOG.md` and `translations/en.yaml` (option names and descriptions).
+Both add-ons have `config.yaml` (Supervisor manifest, options and defaults), `Dockerfile`, `run.sh` (startup), `DOCS.md` (the documentation Home Assistant shows), `README.md` and `CHANGELOG.md`.
 
 - `claude-terminal/`
   - `build.yaml` lists the per-arch base images.
   - `scripts/` contains the session picker and the build-time ttyd index patch that adds mobile input hints.
   - `tests/` contains the Playwright end-to-end tests.
-  - The options are `auto_launch_claude`, `auto_update_claude` and `permission_mode`.
+  - The options are `auto_launch_claude`, `auto_update_claude` and `permission_mode`; `translations/en.yaml` holds their names and descriptions.
 - `codex-terminal/`
   - The `Dockerfile` pins its own multi-arch base image, the Codex release (`CODEX_RELEASE`) and `BUILD_VERSION`.
   - `codex-auth-launcher.sh` is the login menu shown before Codex starts.
