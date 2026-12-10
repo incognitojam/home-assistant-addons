@@ -50,11 +50,12 @@ test('auto-launched Claude reaches its first-run onboarding', { tag: '@network' 
     });
 });
 
-// Signing in means opening Claude's long OAuth URL, which wraps over several
-// rows, and pasting back a code. Claude marks every row with an OSC 8 link to
-// the whole URL, and tmux must pass it through so that clicking any row opens
-// the complete URL. Stops at the paste prompt with a made-up code.
-test('the login URL opens in full from every wrapped row and a pasted code reaches Claude', { tag: '@network' }, async ({ page, terminalUrl }) => {
+// Signing in means opening Claude's OAuth URL and pasting back a code. Claude
+// prints the URL as an OSC 8 link on every row it occupies: one row for the
+// short form (`?z-<token>`) newer versions print, several when a longer URL
+// wraps. tmux must pass the link through so that clicking any of those rows
+// opens exactly the URL on screen. Stops at the paste prompt with a made-up code.
+test('the login URL opens in full from every row and a pasted code reaches Claude', { tag: '@network' }, async ({ page, terminalUrl }) => {
     // Record what xterm.js would open instead of opening it.
     await page.addInitScript(() => {
         window.e2eOpened = [];
@@ -85,23 +86,25 @@ test('the login URL opens in full from every wrapped row and a pasted code reach
         const buffer = window.term.buffer.active;
         const rows = [];
         for (let row = 0; row < window.term.rows; row++) {
-            const text = buffer.getLine(buffer.viewportY + row).translateToString(true).trim();
-            if (rows.length ? text : text.startsWith('https://')) rows.push({ row, text });
+            const line = buffer.getLine(buffer.viewportY + row).translateToString(true);
+            const text = line.trim();
+            if (rows.length ? text : text.startsWith('https://')) rows.push({ row, col: line.search(/\S/), text });
             else if (rows.length) break;
         }
         return rows;
     });
     const url = rows.map(({ text }) => text).join('');
-    expect(rows.length, 'the login URL wraps over several rows').toBeGreaterThan(1);
     const parsed = new URL(url);
     expect(parsed.pathname).toMatch(/\/oauth\/authorize$/);
-    for (const param of ['client_id', 'redirect_uri', 'code_challenge', 'state']) {
-        expect(parsed.searchParams.get(param), `login URL parameter ${param}`).toBeTruthy();
+    if (!/^\?z-[\w-]+$/.test(parsed.search)) {
+        for (const param of ['client_id', 'redirect_uri', 'code_challenge', 'state']) {
+            expect(parsed.searchParams.get(param), `login URL parameter ${param}`).toBeTruthy();
+        }
     }
 
     expect(await page.evaluate(() => window.term.modes.mouseTrackingMode), 'mouse left to the browser for selecting').toBe('none');
-    for (const { row } of rows) {
-        const { x, y } = await cellCenter(page, { row, col: 5 });
+    for (const { row, col } of rows) {
+        const { x, y } = await cellCenter(page, { row, col });
         await page.mouse.move(x, y);
         // xterm.js shows a pointer cursor over a link.
         await expect(page.locator('.xterm-cursor-pointer'), `row ${row} of the login URL to be a link`).toHaveCount(1);
@@ -113,12 +116,16 @@ test('the login URL opens in full from every wrapped row and a pasted code reach
     expect(prompts, 'xterm.js asks before opening each OSC 8 link').toHaveLength(rows.length);
     expect(prompts.every(prompt => prompt.includes(url)), 'every prompt names the full URL').toBe(true);
 
-    // Claude may mask the code, so compare its length, not its text. The input
+    // Claude may mask the code, so match its length, not its text. The input
     // follows the label after a `>` or, in newer Claude Code, inside a box.
+    // Until the paste renders, the next word after the label is the prompt's
+    // hint below it, so wait for one of exactly the code's length.
     const code = 'e2e-synthetic-code-0123456789';
     await page.evaluate(code => window.term.paste(code), code);
-    const [, entered] = await waitForText(page, /paste code here if prompted[\s>╭─╮│]+([^\s>╭─╮│╰╯]+)/i, { message: 'the pasted code in the prompt' });
-    expect(entered).toHaveLength(code.length);
+    const token = '[^\\s>╭─╮│╰╯]';
+    await waitForText(page, new RegExp(`paste code here if prompted[\\s>╭─╮│]+${token}{${code.length}}(?!${token})`, 'i'), {
+        message: 'the pasted code in the prompt',
+    });
 });
 
 async function pressKey(page, key) {
