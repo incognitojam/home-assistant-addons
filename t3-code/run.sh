@@ -70,17 +70,130 @@ init_environment() {
     bashio::log.info "Home: $HOME"
 }
 
-# T3 names an environment after the machine, which here is the add-on
-# container's generated hostname. Give it a readable name once; a name the
-# owner sets later (Settings → Environments → Rename) is kept.
-name_environment() {
-    local settings="$T3_HOME/userdata/settings.json"
+# Names the add-on gives the T3 Code environment and the /config project, and
+# the names it set last time, so a later change of the Home Assistant name
+# follows through only while the owner hasn't renamed them in T3 Code.
+readonly NAMES_STATE=/data/t3-code-names.json
+# Names earlier add-on versions or T3 Code itself gave, also the add-on's own.
+readonly LEGACY_ENVIRONMENT_NAME="Home Assistant"
+readonly LEGACY_PROJECT_TITLE="config"
 
-    if [ -n "$(jq -r '.environmentName // empty' "$settings" 2>/dev/null)" ]; then
+# Home Assistant's name for this instance (Settings → System → General), from
+# Core's API through the Supervisor proxy. Core starts after add-ons with
+# `startup: services`, so this fails until Core answers.
+ha_location_name() {
+    if [ -n "${HA_LOCATION_NAME:-}" ]; then
+        echo "$HA_LOCATION_NAME"
         return 0
     fi
-    if ! t3 environment name "Home Assistant" >/dev/null 2>&1; then
-        bashio::log.warning "Could not name this T3 Code environment; it shows the container's hostname"
+    [ -n "${SUPERVISOR_TOKEN:-}" ] || return 1
+    curl -fsS -m 3 -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" \
+        http://supervisor/core/api/config 2>/dev/null \
+        | jq -er '.location_name | select(type == "string" and length > 0)'
+}
+
+# The host's network name from the Supervisor, unless it is the default.
+ha_hostname() {
+    local hostname="${HA_HOSTNAME:-}"
+    if [ -z "$hostname" ]; then
+        hostname=$(bashio::host.hostname 2>/dev/null) || hostname=""
+    fi
+    if [ -z "$hostname" ] || [ "$hostname" = "null" ] || [ "$hostname" = "homeassistant" ]; then
+        return 1
+    fi
+    echo "$hostname"
+}
+
+# Read the /config project's title through the running server's API with a
+# read-only session that is revoked straight after.
+read_project_title() {
+    local session token session_id title
+    session=$(t3 auth session issue --scope orchestration:read --ttl 2m --label "Add-on naming" --json 2>/dev/null) || return 1
+    token=$(jq -r '.token // empty' <<< "$session")
+    session_id=$(jq -r '.sessionId // empty' <<< "$session")
+    title=$(curl -fsS -m 10 -H "Authorization: Bearer ${token}" "http://127.0.0.1:${PORT}/api/projects" 2>/dev/null \
+        | jq -er '[.projects[] | select(.workspaceRoot == "/config" and .deletedAt == null)][0].title // empty') || title=""
+    if [ -n "$session_id" ]; then
+        t3 auth session revoke "$session_id" >/dev/null 2>&1 || true
+    fi
+    [ -n "$title" ] || return 1
+    echo "$title"
+}
+
+# Name the environment "<instance> (Home Assistant)" and the project
+# "<instance> (Home Assistant config)", after Home Assistant's instance name, else the
+# host's name, else plain "Home Assistant". Runs in the background once the
+# server is up, waiting up to 5 minutes for Core after a boot.
+apply_names() {
+    local base="" attempt env_name project_title settings current state_env state_project
+    settings="$T3_HOME/userdata/settings.json"
+
+    for attempt in $(seq 1 60); do
+        if base=$(ha_location_name); then
+            break
+        fi
+        base=""
+        [ -n "${SUPERVISOR_TOKEN:-}" ] || break
+        [ "$attempt" -eq 1 ] && bashio::log.info "Naming: waiting for Home Assistant Core to read the instance name"
+        sleep 5
+    done
+    if [ -z "$base" ]; then
+        base=$(ha_hostname) || base=""
+    fi
+    if [ -n "$base" ]; then
+        env_name="${base} (Home Assistant)"
+        project_title="${base} (Home Assistant config)"
+    else
+        env_name="Home Assistant"
+        project_title="Home Assistant config"
+    fi
+
+    state_env=$(jq -r '.environment // empty' "$NAMES_STATE" 2>/dev/null) || state_env=""
+    state_project=$(jq -r '.project // empty' "$NAMES_STATE" 2>/dev/null) || state_project=""
+
+    current=$(jq -r '.environmentName // empty' "$settings" 2>/dev/null) || current=""
+    if [ -z "$current" ] || [ "$current" = "$state_env" ] \
+        || { [ -z "$state_env" ] && [ "$current" = "$LEGACY_ENVIRONMENT_NAME" ]; }; then
+        if [ "$current" = "$env_name" ] || t3 environment name "$env_name" >/dev/null 2>&1; then
+            state_env="$env_name"
+            [ "$current" = "$env_name" ] || bashio::log.info "Naming: environment is now \"${env_name}\""
+        else
+            bashio::log.warning "Naming: could not rename the environment"
+        fi
+    else
+        bashio::log.info "Naming: keeping the environment name set in T3 Code"
+    fi
+
+    # Issue the read session only once the server answers: a session revoked
+    # while the server is still starting stays active until it expires.
+    for _ in $(seq 1 60); do
+        curl -s -o /dev/null -m 2 "http://127.0.0.1:${PORT}/" && break
+        sleep 1
+    done
+    for _ in $(seq 1 30); do
+        if current=$(read_project_title); then
+            break
+        fi
+        current=""
+        sleep 2
+    done
+    if [ -z "$current" ]; then
+        bashio::log.warning "Naming: could not read the /config project's title"
+    elif [ "$current" = "$state_project" ] || [ "$current" = "$LEGACY_PROJECT_TITLE" ]; then
+        if [ "$current" = "$project_title" ] || t3 project rename /config "$project_title" >/dev/null 2>&1; then
+            state_project="$project_title"
+            [ "$current" = "$project_title" ] || bashio::log.info "Naming: /config project is now \"${project_title}\""
+        else
+            bashio::log.warning "Naming: could not rename the /config project"
+        fi
+    else
+        bashio::log.info "Naming: keeping the /config project title set in T3 Code"
+    fi
+
+    if ! jq -n --arg environment "$state_env" --arg project "$state_project" \
+        '{environment: $environment, project: $project}' > "${NAMES_STATE}.tmp" \
+        || ! mv "${NAMES_STATE}.tmp" "$NAMES_STATE"; then
+        rm -f "${NAMES_STATE}.tmp"
     fi
 }
 
@@ -152,6 +265,9 @@ log_connect_request() {
 
     bashio::log.info "T3 Connect: request for ${for} is ${status}, valid until ${expires}"
     bashio::log.info "T3 Connect: on a signed-in device open your account menu, T3 Connect, and approve only if it shows code ${code}"
+    # T3 Code shows this approval screen name, not the environment name: it
+    # is the add-on container's hostname, which an add-on cannot change.
+    bashio::log.info "T3 Connect: the approval screen names this machine \"$(hostname)\"; it shows the environment name once linked"
 }
 
 # The address other devices use to reach the server when LAN access is on:
@@ -233,6 +349,8 @@ start_server() {
     # T3 Code logs its own pairing URL on start. It points at 127.0.0.1 inside
     # the add-on, so it can't be used from another device; drop its token and
     # point at the add-on's own code instead.
+    apply_names &
+
     exec > >(sed -u -E 's|^( *pairingUrl: ).*$|\1(only reachable inside the add-on; use the add-on'"'"'s pairing code above)|')
 
     cd /config
@@ -251,7 +369,6 @@ start_server() {
 
 main() {
     init_environment
-    name_environment
     request_t3_connect
     start_server
 }

@@ -7,6 +7,7 @@ It is a trial. It is built on your machine from source, has no published image a
 ## What it does
 
 - Runs T3 Code with `/config` as its project. The project is created on first start, and again if you remove it.
+- Names things after your Home Assistant instance (**Settings → System → General → Name**). The environment is called `<name> (Home Assistant)` and the `/config` project `<name> (Home Assistant config)`. If Home Assistant hasn't started yet, the add-on waits up to 5 minutes for it without delaying T3 Code. If the name still can't be read, it uses the host's name (unless that is the default `homeassistant`), else plain `Home Assistant` and `Home Assistant config`. When you rename the instance, the add-on renames both on its next start, unless you have renamed them in T3 Code yourself; your own names are never overwritten.
 - Keeps everything under the add-on's private `/data`: T3 Code's database, pairings and T3 Connect key (`/data/t3`), the home directory (`/data/home`), and the Claude Code and Codex installations and sign-ins T3 Code sets up there. Restarts and add-on updates keep them.
 - Includes the Home Assistant `ha` CLI with the `manager` role, so agents can check the configuration (`ha core check`) and restart Home Assistant, as in the Claude Code and Codex add-ons.
 - Publishes no port and has no sidebar panel.
@@ -19,8 +20,8 @@ T3 Connect reaches the add-on through T3's relay. The add-on opens an outbound c
 
 1. In the add-on's **Configuration**, set **T3 Connect account email** to the verified email address of your T3 account, and save. If it isn't an email address, the log shows an error and T3 Connect stays off. Check it carefully: whoever owns that address can approve the request and control the add-on.
 2. Start (or restart) the add-on and open **Log**. It shows a line like `T3 Connect: … approve only if it shows code ABCD-1234`.
-3. On a device signed in to that T3 account, open the account menu, then **T3 Connect**, check that the code matches, and approve. You have 7 days.
-4. The running add-on then links itself and appears as **Home Assistant** in your T3 Code apps. The log shows `T3 Connect: linked` from the next start on.
+3. On a device signed in to that T3 account, open the account menu, then **T3 Connect**, check that the code matches, and approve. You have 7 days. The approval screen names the machine after the add-on's container hostname (something like `1a2b3c4d-t3-code`, also shown in the log), not your instance name. T3 Code takes that name from the operating system, and an add-on can't change its hostname.
+4. The running add-on then links itself and appears as `<name> (Home Assistant)` in your T3 Code apps. The log shows `T3 Connect: linked` from the next start on.
 
 The add-on never receives your T3 account's sign-in. Any device signed in to the account can connect. To require approval for new devices, turn on **Require approval for new devices** in **Settings → Sharing & access** for this environment.
 
@@ -63,7 +64,7 @@ Devices that reach the add-on through T3 Connect need no pairing code. You need 
 
 ## Providers
 
-The image includes no agents. Set them up from a connected T3 Code app, in **Settings → Providers** with the **Home Assistant** environment selected:
+The image includes no agents. Set them up from a connected T3 Code app, in **Settings → Providers** with this add-on's environment selected:
 
 - **Claude Code**: **Set up** installs Claude Code with Anthropic's installer into `/data/home/.local`, then starts Claude's sign-in. Open the claude.ai link on your device, sign in, and paste the code it shows back into T3 Code. Claude Code updates itself in place.
 - **Codex**: **Sign in to Codex** installs the Codex CLI, then shows a device code. Open the link, enter the code and sign in with ChatGPT. The first time, turn on device code sign-in in your ChatGPT security settings. You can pick **API key** instead.
