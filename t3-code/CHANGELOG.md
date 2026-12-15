@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.6
+
+- Commands installed into the add-on's data (by npm, an agent or a provider) can no longer replace the image's own `t3`, `ha`, `git`, `jq`, `node` or `npm`, or stop the add-on from starting.
+- Agents are told to back up with a partial backup (`ha backups new --folders homeassistant`), because a full backup stops this add-on.
+- A git identity kept in an included file is respected.
+- A failed rename is retried at the next start instead of being forgotten.
+- A pending T3 Connect request is left alone when its state can't be read.
+- The `ha` CLI is verified against a checksum.
+
 ## 0.0.5
 
 - Git in `/config`: the add-on marks `/config` as a safe directory, so git also works when the repository's files have another owner, and sets a default identity ("Outpost", `outpost@local`) only if none is set. An identity you set is kept.

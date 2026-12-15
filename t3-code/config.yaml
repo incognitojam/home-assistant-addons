@@ -1,7 +1,7 @@
 ---
 name: "T3 Code (trial)"
 description: "T3 Code server for running Claude Code and Codex on your Home Assistant configuration"
-version: "0.0.5"
+version: "0.0.6"
 # No `image:` key: Supervisor builds this add-on from source, and CI publishes
 # nothing for it. Add one only when the add-on is released.
 slug: "t3_code"

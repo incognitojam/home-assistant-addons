@@ -3,6 +3,10 @@ FROM ghcr.io/home-assistant/base-debian:trixie-2026.11.1
 ARG BUILD_ARCH
 ARG TARGETARCH
 ARG CLI_VERSION=5.2.0
+# The ha CLI release publishes no checksum file; these are the SHA-256
+# digests GitHub records for the release's ha_amd64 and ha_aarch64 assets.
+ARG CLI_SHA256_AMD64=701be67aee9f1e092254097a40d006b450d1578641a262258b182237987e7479
+ARG CLI_SHA256_AARCH64=af8c03ccddb65d223d7b7dab1570197b8a2ff8fc7139c1db054d08a91a4f8073
 # T3 Code release from https://github.com/pingdotgg/t3code/releases, with the
 # archive checksums published in that release's SHA256SUMS.
 ARG T3_VERSION=0.1.16
@@ -59,8 +63,8 @@ RUN curl -fsSLo /tmp/npm.tgz "https://registry.npmjs.org/npm/-/npm-${NPM_VERSION
 RUN set -eux; \
     arch="${BUILD_ARCH:-${TARGETARCH:-$(uname -m)}}"; \
     case "${arch}" in \
-        amd64|x86_64) ha_arch=amd64; t3_arch=x64; t3_sha="${T3_SHA256_X64}" ;; \
-        aarch64|arm64) ha_arch=aarch64; t3_arch=arm64; t3_sha="${T3_SHA256_ARM64}" ;; \
+        amd64|x86_64) ha_arch=amd64; ha_sha="${CLI_SHA256_AMD64}"; t3_arch=x64; t3_sha="${T3_SHA256_X64}" ;; \
+        aarch64|arm64) ha_arch=aarch64; ha_sha="${CLI_SHA256_AARCH64}"; t3_arch=arm64; t3_sha="${T3_SHA256_ARM64}" ;; \
         *) echo "Unsupported architecture: ${arch}" >&2; exit 1 ;; \
     esac; \
     archive="t3-${T3_VERSION}-linux-${t3_arch}.tar.gz"; \
@@ -73,6 +77,7 @@ RUN set -eux; \
     test "$(/opt/t3/t3 --version)" = "t3 v${T3_VERSION}"; \
     curl -fsSLo /usr/bin/ha \
         "https://github.com/home-assistant/cli/releases/download/${CLI_VERSION}/ha_${ha_arch}"; \
+    echo "${ha_sha}  /usr/bin/ha" | sha256sum -c -; \
     chmod a+x /usr/bin/ha; \
     ha help >/dev/null
 
