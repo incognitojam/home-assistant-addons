@@ -1,0 +1,19 @@
+---
+configuration:
+  t3_connect_email:
+    name: T3 Connect account email
+    description: >-
+      Verified email address of your T3 account. On start, the add-on asks that
+      account to add this machine to T3 Connect, and logs a code to check before
+      you approve it from a signed-in device. Whoever owns this address can
+      control the add-on, so check it carefully. Leave empty to not use T3
+      Connect.
+  lan_access:
+    name: LAN access
+    description: >-
+      Let devices on your network connect directly over plain HTTP, with a
+      pairing code as the only lock. Also needs a host port for 3773/tcp under
+      Network. Leave off when using T3 Connect.
+network:
+  3773/tcp: >-
+    T3 Code server, plain HTTP. Only used when LAN access is on.

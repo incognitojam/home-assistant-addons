@@ -1,0 +1,43 @@
+---
+name: "T3 Code (trial)"
+description: "T3 Code server for running Claude Code and Codex on your Home Assistant configuration"
+version: "0.0.1"
+# No `image:` key: Supervisor builds this add-on from source, and CI publishes
+# nothing for it. Add one only when the add-on is released.
+slug: "t3_code"
+init: false
+
+arch:
+  - aarch64
+  - amd64
+
+url: "https://github.com/incognitojam/home-assistant-addons"
+
+# No ingress: T3 Code's web client loads its assets from the site root, which
+# Home Assistant's ingress path prefix breaks. Clients reach the server
+# through T3 Connect (outbound, nothing published) or, if both lan_access and
+# the port below are turned on, directly over the LAN.
+#
+# The port is declared but unpublished (null) by default. T3 Code also listens
+# only on the container's loopback interface unless lan_access is on.
+ports:
+  3773/tcp: null
+
+# t3_connect_email has no default: Supervisor validates an `email` value even
+# when it is empty, so it is optional and absent until set.
+options:
+  lan_access: false
+schema:
+  t3_connect_email: email?
+  lan_access: bool
+
+map:
+  - type: homeassistant_config
+    read_only: false
+    path: /config
+
+hassio_api: true
+hassio_role: manager
+homeassistant_api: true
+
+startup: services

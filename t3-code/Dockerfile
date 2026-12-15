@@ -1,0 +1,62 @@
+FROM ghcr.io/home-assistant/base-debian:trixie-2026.11.1
+
+ARG BUILD_ARCH
+ARG TARGETARCH
+ARG CLI_VERSION=5.2.0
+# T3 Code release from https://github.com/pingdotgg/t3code/releases, with the
+# archive checksums published in that release's SHA256SUMS.
+ARG T3_VERSION=0.1.16
+ARG T3_SHA256_ARM64=44663d582c950774ef9fb1507349d96102dd3e71f5b728a88e20acf67b447c04
+ARG T3_SHA256_X64=f1ba7ef3a640126cfdffd328e2ddbc3d634aa251189889f10b2242a481d413ca
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+# T3 Code is glibc-linked (libstdc++, libm, libc). The rest is for the agents:
+# git and ripgrep for code work, python3 for Home Assistant scripting, and curl
+# and tar for the Claude and Codex installers T3 runs from its Set up button.
+# hadolint ignore=DL3008
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        git \
+        jq \
+        less \
+        libstdc++6 \
+        nano \
+        openssh-client \
+        procps \
+        python3 \
+        ripgrep \
+        tar \
+        unzip \
+    && rm -rf /var/lib/apt/lists/*
+
+# Supervisor passes BUILD_ARCH; plain docker builds fall back to TARGETARCH.
+RUN set -eux; \
+    arch="${BUILD_ARCH:-${TARGETARCH:-$(uname -m)}}"; \
+    case "${arch}" in \
+        amd64|x86_64) ha_arch=amd64; t3_arch=x64; t3_sha="${T3_SHA256_X64}" ;; \
+        aarch64|arm64) ha_arch=aarch64; t3_arch=arm64; t3_sha="${T3_SHA256_ARM64}" ;; \
+        *) echo "Unsupported architecture: ${arch}" >&2; exit 1 ;; \
+    esac; \
+    archive="t3-${T3_VERSION}-linux-${t3_arch}.tar.gz"; \
+    curl -fsSLo "/tmp/${archive}" \
+        "https://github.com/pingdotgg/t3code/releases/download/v${T3_VERSION}/${archive}"; \
+    echo "${t3_sha}  /tmp/${archive}" | sha256sum -c -; \
+    mkdir -p /opt/t3; \
+    tar -xzf "/tmp/${archive}" -C /opt/t3 --strip-components=1 --no-same-owner; \
+    rm "/tmp/${archive}"; \
+    test "$(/opt/t3/t3 --version)" = "t3 v${T3_VERSION}"; \
+    curl -fsSLo /usr/bin/ha \
+        "https://github.com/home-assistant/cli/releases/download/${CLI_VERSION}/ha_${ha_arch}"; \
+    chmod a+x /usr/bin/ha; \
+    ha help >/dev/null
+
+COPY t3-wrapper.sh /usr/local/bin/t3
+COPY run.sh /run.sh
+RUN chmod a+x /usr/local/bin/t3 /run.sh
+
+WORKDIR /config
+
+CMD ["/run.sh"]
