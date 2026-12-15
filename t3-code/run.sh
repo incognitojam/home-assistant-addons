@@ -8,6 +8,10 @@ readonly PORT=3773
 readonly T3_HOME=/data/t3
 readonly PAIRING_TTL=10m
 
+# Set by request_t3_connect: true when this machine is on T3 Connect or has a
+# request waiting for approval.
+CONNECT_ROUTE=false
+
 # Read an add-on option. An environment override wins (for local Docker runs,
 # which have no Supervisor); otherwise ask the Supervisor, then fall back to
 # the options file the Supervisor writes at start, then to the default.
@@ -89,11 +93,16 @@ request_t3_connect() {
 
     email=$(get_addon_option 't3_connect_email' '' "${T3_CONNECT_EMAIL:-}")
     email="${email//[[:space:]]/}"
+    if [ -n "$email" ] && ! [[ "$email" =~ ^[^@]+@[^@]+\.[^@]+$ ]]; then
+        bashio::log.error "T3 Connect: t3_connect_email is not an email address; T3 Connect stays off until it is fixed"
+        email=""
+    fi
 
     status_json=$(timeout 60 t3 connect status --json 2>/dev/null) || status_json='{}'
     linked=$(jq -r '.linked // false' <<< "$status_json" 2>/dev/null) || linked=false
     if [ "$linked" = "true" ]; then
         bashio::log.info "T3 Connect: linked. Devices signed in to your T3 account can reach this add-on"
+        CONNECT_ROUTE=true
         return 0
     fi
 
@@ -111,6 +120,7 @@ request_t3_connect() {
     if [ "$request_status" = "pending" ] || [ "$request_status" = "approved" ]; then
         if [ -n "$wanted_for" ] && [ "$request_for" = "$wanted_for" ]; then
             log_connect_request "$request_json"
+            CONNECT_ROUTE=true
             return 0
         fi
         bashio::log.info "T3 Connect: withdrawing the request for ${request_for}, because t3_connect_email changed"
@@ -128,6 +138,7 @@ request_t3_connect() {
         return 0
     fi
     log_connect_request "$request_json"
+    CONNECT_ROUTE=true
 }
 
 log_connect_request() {
@@ -212,7 +223,12 @@ start_server() {
         host_args=(--host 0.0.0.0 --lan)
     fi
 
-    print_pairing_code "$lan_access" &
+    # A pairing code is only useful if a device can reach the server.
+    if [ "$CONNECT_ROUTE" = "true" ] || [ "$lan_access" = "true" ]; then
+        print_pairing_code "$lan_access" &
+    else
+        bashio::log.warning "No access route is configured, so no device can reach T3 Code and no pairing code is created. Set t3_connect_email (T3 Connect, recommended) or turn on lan_access, then restart"
+    fi
 
     # T3 Code logs its own pairing URL on start. It points at 127.0.0.1 inside
     # the add-on, so it can't be used from another device; drop its token and

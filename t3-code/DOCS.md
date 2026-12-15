@@ -17,7 +17,7 @@ It is a trial. It is built on your machine from source, has no published image a
 
 T3 Connect reaches the add-on through T3's relay. The add-on opens an outbound connection, so nothing on your network or Home Assistant machine is published. It needs a free T3 account. Free accounts can have up to 3 host machines.
 
-1. In the add-on's **Configuration**, set **T3 Connect account email** to the verified email address of your T3 account, and save. Check it carefully: whoever owns that address can approve the request and control the add-on.
+1. In the add-on's **Configuration**, set **T3 Connect account email** to the verified email address of your T3 account, and save. If it isn't an email address, the log shows an error and T3 Connect stays off. Check it carefully: whoever owns that address can approve the request and control the add-on.
 2. Start (or restart) the add-on and open **Log**. It shows a line like `T3 Connect: … approve only if it shows code ABCD-1234`.
 3. On a device signed in to that T3 account, open the account menu, then **T3 Connect**, check that the code matches, and approve. You have 7 days.
 4. The running add-on then links itself and appears as **Home Assistant** in your T3 Code apps. The log shows `T3 Connect: linked` from the next start on.
@@ -39,7 +39,7 @@ What works over this route:
 
 ## Pairing codes
 
-Each start logs one pairing code:
+When T3 Connect or LAN access is set up, each start logs one pairing code:
 
 ```
 Pairing code (single use, expires 2026-01-01T12:10:00.000Z): XXXXXXXXXXXX
@@ -56,6 +56,8 @@ Pairing link for devices on your network (same code, plain HTTP): http://192.0.2
 If the add-on can't read the address or the port from the Supervisor (for example because no host port is mapped), it logs only the code. Combine it with `http://<Home Assistant IP>:<mapped port>` yourself.
 
 T3 Code also logs its own pairing URL on start. That URL points at `127.0.0.1` inside the add-on and can't be used from another device, so the add-on replaces it in the log with a pointer to its own code.
+
+With neither set up, no device can reach the server, so the add-on creates no code and logs a warning naming the two options instead.
 
 Devices that reach the add-on through T3 Connect need no pairing code. You need one for LAN pairing, or to link the add-on as another environment's linked environment.
 

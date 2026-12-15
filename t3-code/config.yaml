@@ -23,12 +23,15 @@ url: "https://github.com/incognitojam/home-assistant-addons"
 ports:
   3773/tcp: null
 
-# t3_connect_email has no default: Supervisor validates an `email` value even
-# when it is empty, so it is optional and absent until set.
+# t3_connect_email is a plain string with an empty default so the
+# Configuration tab always shows it: Supervisor's `email` type rejects an
+# empty value, which would hide the option until set. run.sh checks the
+# address shape and leaves T3 Connect off if it is malformed.
 options:
+  t3_connect_email: ""
   lan_access: false
 schema:
-  t3_connect_email: email?
+  t3_connect_email: str
   lan_access: bool
 
 map:
