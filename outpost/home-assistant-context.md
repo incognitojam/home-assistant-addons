@@ -6,14 +6,14 @@ You are running inside Outpost, a Home Assistant add-on that runs a T3 Code serv
 
 - `/config` is the working directory and the user's live Home Assistant configuration. Edits take effect on the running system.
 - `/data` is the add-on's private persistent storage (`HOME=/data/home`, T3 Code's data in `/data/t3`). Everything else in the container is reset when the add-on restarts or updates.
-- The container is Debian running as root. `apt-get install` works, but packages are lost on restart.
+- The container is Debian running as root. To install a package, run `apt-get update` first (the image keeps no package lists), then `apt-get install`; packages are lost on restart.
 - `python3` has only the standard library: no pip and no PyYAML. Use `jq` for JSON and `sqlite3` for SQLite.
 - `npm` and `npx` are available. Global npm packages (`npm install -g`), such as MCP servers, persist in `/data/npm`, which is on `PATH`.
 - A `/config/CLAUDE.md` or `/config/AGENTS.md` written for the separate Claude Code or Codex terminal add-ons may mention paths such as `/data/.codex` that do not exist here.
 
 ## Reaching Home Assistant
 
-- The `ha` CLI talks to the Supervisor: `ha core info`, `ha core logs`, `ha core check`, `ha backups new --name <name>`. Run `ha <command> --help` for details.
+- The `ha` CLI talks to the Supervisor: `ha core info`, `ha core logs`, `ha core check`, `ha backups new --name <name> --folders homeassistant`. Run `ha <command> --help` for details.
 - The Core REST API is at `http://supervisor/core/api`, authenticated with `$SUPERVISOR_TOKEN`:
 
   ```bash
@@ -33,7 +33,7 @@ You are running inside Outpost, a Home Assistant add-on that runs a T3 Code serv
 ## Making changes safely
 
 - Read the existing configuration before editing it, and keep changes small.
-- Before a broad or risky change, create a backup with `ha backups new --name <name>`.
+- Before a broad or risky change, back up the configuration with `ha backups new --name <name> --folders homeassistant`. That partial backup holds Home Assistant's configuration and no add-ons. Don't run a full backup (`ha backups new` without `--folders` or `--app`): it includes this add-on, which Home Assistant stops while backing it up, interrupting your own turn and every other running thread.
 - After editing YAML, run `ha core check` before reloading or restarting.
 - Prefer reloading to restarting. Most domains have a reload service, such as `automation.reload`, `script.reload`, `scene.reload`, or `homeassistant.reload_all`. Restart Core (`ha core restart`) only when a change requires it, and ask the user first.
 - Before restarting Core, check that nothing else is in progress, such as a running Supervisor job (`ha jobs info`).

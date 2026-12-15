@@ -10,7 +10,7 @@ Outpost is a Home Assistant add-on that runs a [T3 Code](https://github.com/ping
 - The T3 Code app on another device (desktop, mobile, or the web app at `app.t3.codes`) to use it from.
 - A Claude subscription or Anthropic account for Claude Code, and/or a ChatGPT account or OpenAI API key for Codex.
 - Memory: the T3 Code server uses about 320 MB while idle. Each running agent adds its own. A Raspberry Pi 5 with 4 GB of memory has run it with both Claude Code and Codex installed. On a 2 GB machine, run one agent at a time and watch the memory figure on the add-on's **Info** tab.
-- Disk: the image is about 730 MB. The Claude Code and Codex installations add a few hundred MB more under the add-on's data.
+- Disk: the image is about 310 MB to download and about 870 MB once installed (amd64). The Claude Code and Codex installations add a few hundred MB more under the add-on's data.
 
 ## Install
 
@@ -117,7 +117,7 @@ Everything persists in the add-on's private storage, `/data`, and survives resta
 
 - `/data/t3`: T3 Code's database (projects, threads), pairings, settings, and its T3 Connect key.
 - `/data/home`: the home directory, with the Claude Code and Codex installations and their sign-ins (`.claude`, `.codex`).
-- `/data/npm`: global npm packages agents install, such as MCP servers. The image includes `npm`, `npx` and `sqlite3`.
+- `/data/npm`: global npm packages agents install, such as MCP servers. The image includes `npm`, `npx` and `sqlite3`. Commands installed here or in `/data/home/.local/bin` are found after the image's own, so they can't replace `t3`, `ha`, `git`, `node`, `npm` or any other command the image provides.
 - `/data/options.json`: written by the Supervisor at each start, with your options, including the Claude token. The add-on reads its options from this file, and passes the token to T3 Code in its environment, so agents can read it with `env`.
 
 Add-on backups include all of this: your T3 Code history, provider sign-ins, and the Claude token. Protect backups with encryption. A backup restores only into this same add-on.

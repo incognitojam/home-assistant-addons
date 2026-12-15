@@ -7,6 +7,9 @@ set -o pipefail
 readonly PORT=3773
 readonly T3_HOME=/data/t3
 readonly PAIRING_TTL=10m
+# The image's own command directories; /command holds s6's tools.
+readonly SYSTEM_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/command
+export PATH="$SYSTEM_PATH"
 
 # Set by request_t3_connect: true when this machine is on T3 Connect or has a
 # request waiting for approval.
@@ -31,11 +34,14 @@ get_addon_option() {
     fi
 
     if [ -f /data/options.json ]; then
+        # A missing key or JSON null reads as empty; the string "null" stays.
         value=$(jq -r --arg key "$key" '.[$key] // empty | tostring' /data/options.json 2>/dev/null) || value=""
     else
         value=$(bashio::config "$key" 2>/dev/null) || value=""
+        # bashio prints "null" for an option that isn't set.
+        [ "$value" = "null" ] && value=""
     fi
-    if [ -z "$value" ] || [ "$value" = "null" ]; then
+    if [ -z "$value" ]; then
         value="$default"
     fi
     printf '%s\n' "$value"
@@ -69,8 +75,14 @@ init_environment() {
     # Global npm installs (MCP servers, tools agents add) persist in /data, as
     # in the Codex terminal add-on.
     export NPM_CONFIG_PREFIX=/data/npm
-    # Claude's and Codex's installers put their commands in ~/.local/bin.
-    export PATH="$HOME/.local/bin:/data/npm/bin:/usr/local/bin:$PATH"
+    # System directories come first, for this script and for the server and
+    # agents it starts, so nothing installed into /data (by npm, an agent or
+    # a provider) can shadow t3, ha, git, jq, node, npm, curl or anything else
+    # the image provides. The user-writable directories come last: Claude's
+    # and Codex's installers put their commands in ~/.local/bin, and global
+    # npm installs go to /data/npm/bin. The image ships no claude or codex,
+    # so those are found there, including versions their updaters install.
+    export PATH="${SYSTEM_PATH}:$HOME/.local/bin:/data/npm/bin"
     # Claude Code needs this marker to accept full-access (bypass) mode as
     # root. The add-on container is the boundary, as in claude-terminal.
     export IS_SANDBOX=1
@@ -164,6 +176,9 @@ apply_names() {
     local env_name project_title settings current state_env state_project
     local project="" current_icon payload state_icon title_ours=false
     local state_project_id initialized project_id="" state_option option_changed=false
+    # Cleared when a rename fails or the project can't be read. The option is
+    # then not recorded as applied, so the next start tries again.
+    local names_applied=true
     settings="$T3_HOME/userdata/settings.json"
 
     env_name=$(configured_name)
@@ -195,7 +210,8 @@ apply_names() {
             state_env="$env_name"
             [ "$current" = "$env_name" ] || bashio::log.info "Naming: environment is now \"${env_name}\""
         else
-            bashio::log.warning "Naming: could not rename the environment"
+            bashio::log.warning "Naming: could not rename the environment; trying again at the next start"
+            names_applied=false
         fi
     else
         bashio::log.info "Naming: keeping the environment name set in T3 Code; change environment_name to rename it from here"
@@ -227,7 +243,8 @@ apply_names() {
         fi
     fi
     if [ -z "$current" ]; then
-        bashio::log.warning "Naming: could not read the /config project"
+        bashio::log.warning "Naming: could not read the /config project; trying again at the next start"
+        names_applied=false
     elif [ "$option_changed" = "true" ] \
         || { [ -n "$state_project" ] && [ "$current" = "$state_project" ]; } \
         || { [ "$initialized" = "false" ] && is_addon_project_title "$current"; }; then
@@ -236,7 +253,8 @@ apply_names() {
             state_project="$project_title"
             [ "$current" = "$project_title" ] || bashio::log.info "Naming: /config project is now \"${project_title}\""
         else
-            bashio::log.warning "Naming: could not rename the /config project"
+            bashio::log.warning "Naming: could not rename the /config project; trying again at the next start"
+            names_applied=false
         fi
     else
         bashio::log.info "Naming: keeping the /config project title set in T3 Code; change environment_name to rename it from here"
@@ -264,9 +282,16 @@ apply_names() {
         fi
     fi
 
+    # Record the option as applied only when every rename it called for
+    # worked; otherwise keep the value applied before (possibly none).
+    local applied_option="$state_option"
+    if [ "$names_applied" = "true" ]; then
+        applied_option="$env_name"
+    fi
     if ! jq -n --arg environment "$state_env" --arg project "$state_project" --argjson icon "$state_icon" \
-        --arg projectId "${project_id:-$state_project_id}" --arg option "$env_name" \
-        '{environment: $environment, project: $project, icon: $icon, projectId: $projectId, option: $option}' > "${NAMES_STATE}.tmp" \
+        --arg projectId "${project_id:-$state_project_id}" --arg option "$applied_option" \
+        '{environment: $environment, project: $project, icon: $icon, projectId: $projectId}
+            + (if $option == "" then {} else {option: $option} end)' > "${NAMES_STATE}.tmp" \
         || ! mv "${NAMES_STATE}.tmp" "$NAMES_STATE"; then
         rm -f "${NAMES_STATE}.tmp"
     fi
@@ -350,15 +375,17 @@ install_agent_context() {
 # set. The global config is ~/.gitconfig under /data/home, so it persists, and
 # an identity the owner or an agent sets is never overwritten.
 configure_git() {
-    if ! grep -qx /config <<< "$(git config --global --get-all safe.directory 2>/dev/null)"; then
+    # --includes follows [include] files, so a setting kept in an included
+    # file counts as set.
+    if ! grep -qx /config <<< "$(git config --global --includes --get-all safe.directory 2>/dev/null)"; then
         git config --global --add safe.directory /config \
             || bashio::log.warning "Could not add /config to git's safe.directory"
     fi
-    if [ -z "$(git config --global user.name 2>/dev/null)" ]; then
+    if [ -z "$(git config --global --includes user.name 2>/dev/null)" ]; then
         git config --global user.name "Outpost" \
             || bashio::log.warning "Could not set a default git user.name"
     fi
-    if [ -z "$(git config --global user.email 2>/dev/null)" ]; then
+    if [ -z "$(git config --global --includes user.email 2>/dev/null)" ]; then
         git config --global user.email "outpost@local" \
             || bashio::log.warning "Could not set a default git user.email"
     fi
@@ -468,10 +495,22 @@ request_t3_connect() {
         return 0
     fi
 
-    if ! request_json=$(timeout 15 t3 connect request status --json 2>/dev/null); then
-        # Also fails when there has never been a request.
-        request_json='{}'
+    # T3 exits non-zero with "No T3 Connect request on this machine." when
+    # there has never been a request. Any other failure, including a
+    # timeout, means the add-on can't tell, and it must not replace a request
+    # the owner may be checking.
+    local request_error
+    request_error=$(mktemp)
+    if ! request_json=$(timeout 15 t3 connect request status --json 2>"$request_error"); then
+        if grep -qF -e "No T3 Connect request on this machine" "$request_error"; then
+            request_json='{}'
+        else
+            rm -f "$request_error"
+            connect_state_unknown "pending request"
+            return 0
+        fi
     fi
+    rm -f "$request_error"
     request_status=$(jq -r '.status // empty' <<< "$request_json" 2>/dev/null) || request_status=""
     request_for=$(jq -r '.for // empty' <<< "$request_json" 2>/dev/null) || request_for=""
 

@@ -56,6 +56,20 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: .github/scripts/update-outpost.sh
 
+      # main already pins this release or a newer one (for example after a
+      # bump by hand), so an open pull request from an earlier run is stale.
+      - name: Close a stale pull request
+        if: steps.update.outputs.changed == 'false'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          number="$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[0].number // empty')"
+          if [[ -n "${number}" ]]; then
+            pinned="$(awk -F= '/^ARG T3_VERSION=/ { print $2; exit }' outpost/Dockerfile)"
+            gh pr close "${number}" --delete-branch \
+              --comment "Closing: main already pins T3 Code ${pinned}, so this update is no longer needed."
+          fi
+
       - name: Open or update pull request
         if: steps.update.outputs.changed == 'true'
         env:

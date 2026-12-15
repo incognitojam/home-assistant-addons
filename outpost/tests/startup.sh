@@ -31,7 +31,7 @@ cleanup() {
     for c in "${containers[@]}"; do
         docker rm -f "${c}" >/dev/null 2>&1 || true
     done
-    docker volume rm -f "${volume}" "${config_volume}" >/dev/null 2>&1 || true
+    docker volume rm -f "${run_id}-data" "${run_id}-data2" "${config_volume}" >/dev/null 2>&1 || true
     exit "${status}"
 }
 trap cleanup EXIT
@@ -179,17 +179,55 @@ git_setup="$(docker exec "${run_id}-a" bash -c 'export HOME=/data/home; printf "
 docker exec "${run_id}-a" bash -c 'export HOME=/data/home; git config --global user.name "Owner Name"'
 pass "git gets a default identity and trusts /config"
 
-for args in "update" "--base-dir /tmp/elsewhere update" "up" "service install"; do
+for args in "update" "--base-dir /tmp/elsewhere update" "up" "service install" "install" "uninstall"; do
     # shellcheck disable=SC2086 # split the argument list on purpose
     if docker exec "${run_id}-a" t3 ${args} >/dev/null 2>&1; then
         fail "the t3 wrapper allowed: t3 ${args}"
     fi
 done
 docker exec "${run_id}-a" t3 --version >/dev/null || fail "the t3 wrapper refused t3 --version"
-pass "the t3 wrapper refuses update, up and service, also after global flags"
+pass "the t3 wrapper refuses update, install, uninstall, up and service, also after global flags"
+
+docker exec "${run_id}-a" bash -c '
+    grep -qF "Home Assistant add-on environment" /data/home/.claude/rules/home-assistant.md \
+        && grep -qF "Home Assistant add-on environment" /data/home/.codex/AGENTS.md
+' || fail "the agent guidance is not installed for Claude Code and Codex"
+pass "the agent guidance is installed for Claude Code and Codex"
+
+# A global npm install lands in /data/npm, and its command is on the PATH the
+# server gives agents, after the system directories. The package is local, so
+# no network is needed.
+docker exec "${run_id}-a" bash -c '
+    mkdir -p /tmp/outpost-npm-test/bin
+    printf "{\"name\":\"outpost-npm-test\",\"version\":\"1.0.0\",\"bin\":{\"outpost-npm-test\":\"bin/cli.js\"}}" > /tmp/outpost-npm-test/package.json
+    printf "#!/usr/bin/env node\nconsole.log(\"npm-ok\")\n" > /tmp/outpost-npm-test/bin/cli.js
+    NPM_CONFIG_PREFIX=/data/npm npm install -g --no-audit --no-fund /tmp/outpost-npm-test >/dev/null 2>&1
+    pid=$(pgrep -f "/opt/t3/t3 --mode web" | head -n 1)
+    agent_path=$(tr "\0" "\n" < "/proc/${pid}/environ" | sed -n "s/^PATH=//p")
+    [ "$(PATH="$agent_path" outpost-npm-test)" = "npm-ok" ] \
+        && [ "$(PATH="$agent_path" command -v outpost-npm-test)" = "/data/npm/bin/outpost-npm-test" ]
+' || fail "a global npm install did not land in /data/npm on the agents' PATH"
+pass "global npm installs land in /data/npm and are on the agents' PATH"
 
 # The owner renames both in T3 Code; the add-on must keep those names.
 docker exec "${run_id}-a" bash -c 't3 environment name -- "Owner Env" && t3 project rename -- /config "Owner Project"' >/dev/null
+
+# Before the next start, the owner:
+# - keeps their git identity in an included file only,
+# - has their own Codex AGENTS.md,
+# - and executables that would shadow the image's tools are planted in both
+#   user-writable PATH directories. Each records that it ran, then fails.
+docker exec "${run_id}-a" bash -c '
+    printf "[include]\n\tpath = /data/home/.gitconfig-owner\n[safe]\n\tdirectory = /config\n" > /data/home/.gitconfig
+    printf "[user]\n\tname = Owner Name\n\temail = owner@example.invalid\n" > /data/home/.gitconfig-owner
+    printf "# The owner'"'"'s own Codex instructions\n" > /data/home/.codex/AGENTS.md
+    for dir in /data/npm/bin /data/home/.local/bin; do
+        for tool in t3 git jq curl node npm ha timeout; do
+            printf "#!/bin/sh\necho %s >> /data/shadowed-tools-ran\nexit 1\n" "${dir}/${tool}" > "${dir}/${tool}"
+            chmod +x "${dir}/${tool}"
+        done
+    done
+'
 
 # 2. Replace the container on the same /data. The token now comes from
 # /data/options.json, the file the Supervisor writes, not the environment.
@@ -221,10 +259,26 @@ got="$(names "${run_id}-b")"
     || fail "expected the owner's names to survive a restart, got ${got}"
 pass "names the owner set in T3 Code survive a restart while the option is unchanged"
 
-git_setup="$(docker exec "${run_id}-b" bash -c 'export HOME=/data/home; printf "%s|%s" "$(git config --global user.name)" "$(git config --global --get-all safe.directory | wc -l)"')"
-[[ "${git_setup}" == "Owner Name|1" ]] \
-    || fail "expected the owner's git name kept and one safe.directory entry, got ${git_setup}"
-pass "a git identity set later is kept, and safe.directory isn't duplicated"
+git_setup="$(docker exec "${run_id}-b" bash -c 'export HOME=/data/home; printf "%s|%s|%s" "$(git config --global --includes user.name)" "$(git config --global --includes --get-all safe.directory | wc -l)" "$(git config --global --get-all user.name | wc -l)"')"
+[[ "${git_setup}" == "Owner Name|1|0" ]] \
+    || fail "expected the owner's included git identity kept, one safe.directory and no identity added, got ${git_setup}"
+pass "a git identity held in an included file is kept, and safe.directory isn't duplicated"
+
+docker exec "${run_id}-b" grep -qx "# The owner's own Codex instructions" /data/home/.codex/AGENTS.md \
+    || fail "the owner's Codex AGENTS.md was overwritten"
+pass "the owner's own Codex AGENTS.md is kept"
+
+if docker exec "${run_id}-b" test -e /data/shadowed-tools-ran; then
+    fail "the add-on ran planted executables: $(docker exec "${run_id}-b" cat /data/shadowed-tools-ran | tr '\n' ' ')"
+fi
+resolved="$(docker exec "${run_id}-b" bash -c '
+    pid=$(pgrep -f "/opt/t3/t3 --mode web" | head -n 1)
+    agent_path=$(tr "\0" "\n" < "/proc/${pid}/environ" | sed -n "s/^PATH=//p")
+    for tool in t3 git jq curl node npm ha; do printf "%s " "$(PATH="$agent_path" command -v "$tool")"; done
+')"
+[[ "${resolved}" == "/usr/local/bin/t3 /usr/bin/git /usr/bin/jq /usr/bin/curl /usr/bin/node /usr/bin/npm /usr/bin/ha " ]] \
+    || fail "with shadowing executables in /data, agents would run: ${resolved}"
+pass "executables planted in /data don't shadow the image's tools, for the add-on or its agents"
 
 # 3. LAN access on, and environment_name changed to an awkward value (spaces
 # around it, a leading "-", quotes): the option wins over the owner's
@@ -250,5 +304,31 @@ pass "with LAN access on, the server answers and rejects unauthenticated API req
 
 wait_for_log "${run_id}-c" 'Pairing code \(single use' 60
 pass "with LAN access on, a pairing code is logged"
+
+# 4. A second, fresh /data as an early trial install left it: an environment
+# named by the add-on's old instance-name scheme, no naming state yet, and
+# the owner's own choice of Full access as the default mode. The option is
+# too long to use.
+docker rm -f "${run_id}-c" >/dev/null
+volume="${run_id}-data2"
+docker volume create "${volume}" >/dev/null
+docker run --rm --volume "${volume}:/data" --entrypoint bash "${IMAGE}" -c '
+    mkdir -p /data/t3/userdata
+    printf "{\"environmentName\":\"1 Example Street (Home Assistant)\",\"defaultRuntimeMode\":\"full-access\"}" > /data/t3/userdata/settings.json
+' >/dev/null 2>&1
+start "${run_id}-d" --env "ENVIRONMENT_NAME=$(printf 'x%.0s' $(seq 1 70))"
+wait_for_log "${run_id}-d" 'Listening on http://127\.0\.0\.1:3773'
+wait_for_log "${run_id}-d" 'Naming: /config project is now' 90
+logs="$(docker logs "${run_id}-d" 2>&1)"
+grep -qF -e 'environment_name is longer than 64 characters' <<< "${logs}" \
+    || fail "an over-long environment_name was not reported"
+got="$(names "${run_id}-d")"
+[[ "${got}" == '{"environment":"Home Assistant","project":"Home Assistant"}' ]] \
+    || fail "expected an over-long name to fall back and the legacy name to be replaced, got ${got}"
+pass "an over-long environment_name falls back to the default, and a legacy trial name is replaced"
+
+mode="$(docker exec "${run_id}-d" jq -r '.defaultRuntimeMode // empty' /data/t3/userdata/settings.json)"
+[[ "${mode}" == "full-access" ]] || fail "the owner's default mode was changed to '${mode}'"
+pass "an access mode the owner already chose is not changed"
 
 echo "All startup checks passed"
