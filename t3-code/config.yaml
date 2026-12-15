@@ -15,20 +15,24 @@ url: "https://github.com/incognitojam/home-assistant-addons"
 
 # No ingress: T3 Code's web client loads its assets from the site root, which
 # Home Assistant's ingress path prefix breaks. Clients reach the server
-# through T3 Connect (outbound, nothing published) or, if both lan_access and
-# the port below are turned on, directly over the LAN.
+# through T3 Connect (outbound, nothing published) or, with lan_access on,
+# directly over the LAN.
 #
-# The port is declared but unpublished (null) by default. T3 Code also listens
-# only on the container's loopback interface unless lan_access is on.
+# The port is published by default so lan_access is the only switch: with it
+# off, T3 Code listens only on the container's loopback interface, so the
+# published port reaches nothing and connections to it are refused.
 ports:
-  3773/tcp: null
+  3773/tcp: 3773
 
-# t3_connect_email is a plain string with an empty default so the
-# Configuration tab always shows it: Supervisor's `email` type rejects an
-# empty value, which would hide the option until set. run.sh checks the
-# address shape and leaves T3 Connect off if it is malformed.
-# claude_code_oauth_token is likewise non-optional with an empty default, so
-# it shows too; Supervisor accepts an empty password.
+# Options are non-optional with empty defaults so the Configuration tab always
+# shows them (Supervisor's `email` type would reject an empty value, hiding the
+# field until set). run.sh checks the email's shape and leaves T3 Connect off
+# if it is malformed. Supervisor accepts an empty password.
+#
+# Schema changes: Supervisor keeps saved option values across rebuilds and
+# updates, but only if they still validate. Never rename an option or narrow
+# its type (for example to `email`, or with a length range) unless every value
+# a user could have saved still passes.
 options:
   t3_connect_email: ""
   lan_access: false

@@ -6,7 +6,7 @@ This is a trial. It has no published image: Home Assistant builds it from source
 
 - T3 Code 0.1.16, pinned and checked against the release's `SHA256SUMS`
 - Debian-based image for `amd64` and `aarch64`
-- Reached through T3 Connect with no published port; direct LAN access is opt-in
+- Reached through T3 Connect (outbound only); direct LAN access is one opt-in switch
 - `/config` registered as a T3 Code project
 - T3 Code state, provider installations and sign-ins persist in `/data`
 - New threads default to Auto rather than Full access

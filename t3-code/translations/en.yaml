@@ -11,9 +11,10 @@ configuration:
   lan_access:
     name: LAN access
     description: >-
-      Let devices on your network connect directly over plain HTTP, with a
-      pairing code as the only lock. Also needs a host port for 3773/tcp under
-      Network. Leave off when using T3 Connect.
+      Let devices on your network connect directly on port 3773 over plain
+      HTTP, unencrypted, with a pairing code as the only lock. Anyone on your
+      network who reads a valid code can run agents on your configuration.
+      Leave off when using T3 Connect.
   claude_code_oauth_token:
     name: Long-lived Claude token
     description: >-
@@ -23,4 +24,5 @@ configuration:
       reference.
 network:
   3773/tcp: >-
-    T3 Code server, plain HTTP. Only used when LAN access is on.
+    T3 Code server, plain HTTP. Answers only when the LAN access option is
+    on; otherwise connections are refused.

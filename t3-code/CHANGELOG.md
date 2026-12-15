@@ -7,3 +7,5 @@
 - New threads default to Auto instead of Full access.
 - Optional long-lived Claude token (`claude_code_oauth_token`) instead of a full Claude sign-in.
 - Node.js included, for Antigravity and T3 Code's local device support.
+- LAN access is a single switch: port 3773 is published by default and answers only while LAN access is on. The log says when no host port is published or the address can't be read.
+- The log names where the environment name came from, and warns when a saved email or Claude token is empty at the next start.

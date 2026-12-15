@@ -7,11 +7,11 @@ It is a trial. It is built on your machine from source, has no published image a
 ## What it does
 
 - Runs T3 Code with `/config` as its project. The project is created on first start, and again if you remove it.
-- Names the environment and the `/config` project after your Home Assistant instance (**Settings → System → General → Name**), and gives the project a house icon. If Home Assistant hasn't started yet, the add-on waits up to 5 minutes for it without delaying T3 Code. If the instance has the default name `Home`, or its name can't be read, the add-on uses the host's name (unless that is the default `homeassistant`), else `Home Assistant`. When you rename the instance, the add-on renames both on its next start, unless you have renamed them in T3 Code yourself. Names and an icon you choose in T3 Code are never overwritten, and the icon is set only once.
+- Names the environment and the `/config` project after your Home Assistant instance (the log's `Naming: using …` line says which name it used and where it came from) (**Settings → System → General → Name**), and gives the project a house icon. If Home Assistant hasn't started yet, the add-on waits up to 5 minutes for it without delaying T3 Code. If the instance has the default name `Home`, or its name can't be read, the add-on uses the host's name (unless that is the default `homeassistant`), else `Home Assistant`. When you rename the instance, the add-on renames both on its next start, unless you have renamed them in T3 Code yourself. Names and an icon you choose in T3 Code are never overwritten, and the icon is set only once.
 - New threads start in T3 Code's **Auto** mode, not its usual default of **Full access**. See [Access mode](#access-mode).
 - Keeps everything under the add-on's private `/data`: T3 Code's database, pairings and T3 Connect key (`/data/t3`), the home directory (`/data/home`), and the Claude Code and Codex installations and sign-ins T3 Code sets up there. Restarts and add-on updates keep them.
 - Includes the Home Assistant `ha` CLI with the `manager` role, so agents can check the configuration (`ha core check`) and restart Home Assistant, as in the Claude Code and Codex add-ons.
-- Publishes no port and has no sidebar panel.
+- Has no sidebar panel. Port `3773/tcp` is published, but nothing answers on it unless **LAN access** is on.
 
 ## Connecting
 
@@ -26,13 +26,15 @@ T3 Connect reaches the add-on through T3's relay. The add-on opens an outbound c
 
 The add-on never receives your T3 account's sign-in. Any device signed in to the account can connect. To require approval for new devices, turn on **Require approval for new devices** in **Settings → Sharing & access** for this environment.
 
-Clearing the email withdraws a request that hasn't been approved yet. It does not remove a linked machine: use your account menu → **T3 Connect → Deregister**.
+The email is only needed to make the request. Once the log shows `T3 Connect: linked`, you can leave the field empty: the link stays, and the log says so. Clearing the email while a request is still waiting for approval withdraws that request. To remove a linked machine, use your account menu → **T3 Connect → Deregister**.
+
+If a value you saved in the Configuration tab (this email or the Claude token) is empty at the next start without you clearing it, the log warns about it, so check the log after a rebuild.
 
 ### LAN (off by default)
 
-Turning on **LAN access** and giving `3773/tcp` a host port under **Network** lets devices on your network connect directly.
+Turning on **LAN access** lets devices on your network connect directly to port 3773 of your Home Assistant machine. That one option is the switch: the add-on publishes the port by default, and with LAN access off, T3 Code listens only inside the add-on, so connections to the port are refused.
 
-This exposes the whole T3 Code server over plain HTTP: whoever can reach the port and has a valid pairing code can run agents with write access to your configuration and the Supervisor API. Traffic, including the pairing code and session credentials, is unencrypted, so anyone who can watch your network can read it. Both switches are needed: with LAN access off, T3 Code listens only inside the add-on, even if a port is mapped.
+This exposes the whole T3 Code server over plain HTTP: whoever can reach the port and has a valid pairing code can run agents with write access to your configuration and the Supervisor API. Traffic, including the pairing code and session credentials, is unencrypted, so anyone who can watch your network can read it.
 
 What works over this route:
 
@@ -49,13 +51,15 @@ Pairing code (single use, expires 2026-01-01T12:10:00.000Z): XXXXXXXXXXXX
 
 It works once and expires 10 minutes after the add-on starts. Restart the add-on to get a new one. Treat it like a password: anyone who can read the add-on's log (Home Assistant administrators) can use an unexpired code. The add-on writes it nowhere else.
 
-With LAN access on, the add-on also logs a ready-made link with the same code, built from your Home Assistant machine's IPv4 address and the host port you mapped to `3773/tcp`:
+With LAN access on, the add-on also logs a ready-made link with the same code, built from your Home Assistant machine's IPv4 address and the host port published for `3773/tcp` (3773 unless you change it under **Network**):
 
 ```
 Pairing link for devices on your network (same code, plain HTTP): http://192.0.2.10:3773/pair#token=XXXXXXXXXXXX
 ```
 
-If the add-on can't read the address or the port from the Supervisor (for example because no host port is mapped), it logs only the code. Combine it with `http://<Home Assistant IP>:<mapped port>` yourself.
+If the port isn't published (for example because you cleared it under **Network**), the log says so: no device can reach T3 Code until you set it again. Use **Show disabled ports**, or **Reset to defaults** in the Network card. If the add-on can't read the address or the port from the Supervisor, the log says which, and gives the code with whatever part it knows, for example `http://<Home Assistant IP>:3773`.
+
+If port 3773 is already used by something else on your Home Assistant machine, the add-on can't start; choose another host port under **Network**.
 
 T3 Code also logs its own pairing URL on start. That URL points at `127.0.0.1` inside the add-on and can't be used from another device, so the add-on replaces it in the log with a pointer to its own code.
 

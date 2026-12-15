@@ -102,13 +102,17 @@ ha_location_name() {
         | jq -er '.location_name | select(type == "string" and length > 0)'
 }
 
-# The host's network name from the Supervisor, unless it is the default.
+# The host's network name from the Supervisor (/host/info). Returns 1 if it is
+# the default "homeassistant" and 2 if the Supervisor could not be asked.
 ha_hostname() {
     local hostname="${HA_HOSTNAME:-}"
     if [ -z "$hostname" ]; then
-        hostname=$(bashio::host.hostname 2>/dev/null) || hostname=""
+        hostname=$(bashio::host.hostname 2>/dev/null) || return 2
     fi
-    if [ -z "$hostname" ] || [ "$hostname" = "null" ] || [ "$hostname" = "homeassistant" ]; then
+    if [ -z "$hostname" ] || [ "$hostname" = "null" ]; then
+        return 2
+    fi
+    if [ "$hostname" = "homeassistant" ]; then
         return 1
     fi
     echo "$hostname"
@@ -154,6 +158,7 @@ apply_names() {
     local project="" current_icon payload state_icon title_ours=false
     settings="$T3_HOME/userdata/settings.json"
 
+    local source="" why=""
     for attempt in $(seq 1 60); do
         if base=$(ha_location_name); then
             break
@@ -165,12 +170,28 @@ apply_names() {
     done
     # "Home" is Home Assistant's default name and says nothing.
     if [ "$base" = "Home" ]; then
+        why="the instance has the default name \"Home\""
         base=""
+    elif [ -n "$base" ]; then
+        source="the instance name from Home Assistant Core"
+    else
+        why="Home Assistant Core did not answer"
     fi
     if [ -z "$base" ]; then
-        base=$(ha_hostname) || base=""
+        local host_status=0
+        base=$(ha_hostname) || host_status=$?
+        if [ "$host_status" -eq 0 ]; then
+            source="the host's name from the Supervisor, because ${why}"
+        elif [ "$host_status" -eq 1 ]; then
+            base=""
+            source="the fallback, because ${why} and the host has the default name"
+        else
+            base=""
+            source="the fallback, because ${why} and the host's name could not be read"
+        fi
     fi
     env_name="${base:-Home Assistant}"
+    bashio::log.info "Naming: using \"${env_name}\", ${source}"
     project_title="$env_name"
 
     state_env=$(jq -r '.environment // empty' "$NAMES_STATE" 2>/dev/null) || state_env=""
@@ -278,6 +299,21 @@ seed_runtime_mode() {
     touch "$RUNTIME_MODE_MARKER"
 }
 
+# Remember which options had a value at the last start (not the values), so a
+# value that disappears without the owner clearing it is pointed out.
+readonly OPTIONS_SEEN=/data/t3-code-options-seen.json
+option_was_set() {
+    [ "$(jq -r --arg key "$1" '.[$key] // false' "$OPTIONS_SEEN" 2>/dev/null)" = "true" ]
+}
+remember_option_set() {
+    local tmp
+    tmp=$(mktemp "${OPTIONS_SEEN}.XXXXXX") || return 0
+    if ! jq --arg key "$1" --argjson set "$2" '.[$key] = $set' "$OPTIONS_SEEN" > "$tmp" 2>/dev/null; then
+        jq -n --arg key "$1" --argjson set "$2" '{($key): $set}' > "$tmp"
+    fi
+    mv "$tmp" "$OPTIONS_SEEN" || rm -f "$tmp"
+}
+
 # Authenticate Claude with a long-lived token from `claude setup-token`, if
 # set. The token is exported into the environment T3 Code runs in, which the
 # Claude Code processes it starts inherit; it is never logged or passed on a
@@ -290,9 +326,15 @@ configure_oauth_token() {
 
     if [ -z "$token" ]; then
         unset CLAUDE_CODE_OAUTH_TOKEN
-        bashio::log.info "Claude authentication: sign in from T3 Code (no long-lived token set)"
+        if option_was_set claude_code_oauth_token; then
+            bashio::log.warning "Claude authentication: claude_code_oauth_token was set at the last start and is empty now, so Claude uses its own sign-in, if any. If you didn't clear it, paste the token again in the Configuration tab"
+        else
+            bashio::log.info "Claude authentication: sign in from T3 Code (no long-lived token set)"
+        fi
+        remember_option_set claude_code_oauth_token false
         return 0
     fi
+    remember_option_set claude_code_oauth_token true
 
     export CLAUDE_CODE_OAUTH_TOKEN="$token"
     bashio::log.info "Claude authentication: long-lived token from claude_code_oauth_token"
@@ -310,10 +352,11 @@ configure_oauth_token() {
 # to that account approves the request (checking the code) from another device,
 # within 7 days, and the running server then links itself.
 request_t3_connect() {
-    local email status_json linked request_json request_status request_for wanted_for
+    local email raw_email status_json linked request_json request_status request_for wanted_for
 
     email=$(get_addon_option 't3_connect_email' '' "${T3_CONNECT_EMAIL:-}")
     email="${email//[[:space:]]/}"
+    raw_email="$email"
     if [ -n "$email" ] && ! [[ "$email" =~ ^[^@]+@[^@]+\.[^@]+$ ]]; then
         bashio::log.error "T3 Connect: t3_connect_email is not an email address; T3 Connect stays off until it is fixed"
         email=""
@@ -322,7 +365,11 @@ request_t3_connect() {
     status_json=$(timeout 60 t3 connect status --json 2>/dev/null) || status_json='{}'
     linked=$(jq -r '.linked // false' <<< "$status_json" 2>/dev/null) || linked=false
     if [ "$linked" = "true" ]; then
-        bashio::log.info "T3 Connect: linked. Devices signed in to your T3 account can reach this add-on"
+        if [ -n "$email" ]; then
+            bashio::log.info "T3 Connect: linked. Devices signed in to your T3 account can reach this add-on"
+        else
+            bashio::log.info "T3 Connect: linked. Devices signed in to your T3 account can reach this add-on. t3_connect_email is only needed to make the request, so leaving it empty is fine"
+        fi
         CONNECT_ROUTE=true
         return 0
     fi
@@ -349,9 +396,15 @@ request_t3_connect() {
     fi
 
     if [ -z "$email" ]; then
-        bashio::log.info "T3 Connect: off. Set t3_connect_email to request it"
+        if [ -z "$raw_email" ] && option_was_set t3_connect_email; then
+            bashio::log.warning "T3 Connect: off. t3_connect_email was set at the last start and is empty now; if you didn't clear it, enter it again"
+        else
+            bashio::log.info "T3 Connect: off. Set t3_connect_email to request it"
+        fi
+        remember_option_set t3_connect_email false
         return 0
     fi
+    remember_option_set t3_connect_email true
 
     if ! request_json=$(timeout 120 t3 connect --for "$email" --json 2>/dev/null) \
         || [ -z "$(jq -r '.code // empty' <<< "$request_json" 2>/dev/null)" ]; then
@@ -379,40 +432,62 @@ log_connect_request() {
 }
 
 # The address other devices use to reach the server when LAN access is on:
-# the host's LAN IPv4 address and the host port mapped to 3773/tcp, both read
-# from the Supervisor. LAN_HOST_ADDRESS and LAN_HOST_PORT override them for
-# local Docker runs. Prints nothing if either is unknown.
-lan_base_url() {
-    local address="${LAN_HOST_ADDRESS:-}"
-    local host_port="${LAN_HOST_PORT:-}"
+# the host's IPv4 address on its primary interface (Supervisor
+# /network/interface/default/info) and the host port published for 3773/tcp
+# (Supervisor /addons/self/info, `network`). LAN_HOST_ADDRESS and
+# LAN_HOST_PORT override them for local Docker runs. Sets LAN_BASE_URL when
+# both are known, else LAN_HINT, and logs which one is missing.
+LAN_BASE_URL=""
+LAN_HINT=""
+resolve_lan_address() {
+    local address="${LAN_HOST_ADDRESS:-}" host_port="${LAN_HOST_PORT:-}"
+    local port_known=true address_known=true
 
     if [ -z "$host_port" ]; then
-        host_port=$(bashio::app.port "${PORT}/tcp" 2>/dev/null) || host_port=""
+        # Exits non-zero only if the Supervisor can't be asked; an unpublished
+        # port reads as empty.
+        if host_port=$(bashio::app.port "${PORT}/tcp" 2>/dev/null); then
+            if [ -z "$host_port" ] || [ "$host_port" = "null" ]; then
+                host_port=""
+                bashio::log.warning "LAN access is on, but no host port is published for ${PORT}/tcp, so no device can reach T3 Code. In the add-on's Network card, show disabled ports, set ${PORT}/tcp (or press Reset to defaults), save and restart"
+            fi
+        else
+            host_port=""
+            port_known=false
+            bashio::log.warning "LAN access: could not read the published port for ${PORT}/tcp from the Supervisor"
+        fi
     fi
     if [ -z "$address" ]; then
         address=$(bashio::network.ipv4_address 2>/dev/null | head -n 1) || address=""
         address="${address%%/*}"
+        if [ -z "$address" ] || [ "$address" = "null" ]; then
+            address=""
+            address_known=false
+            bashio::log.warning "LAN access: could not read this machine's IPv4 address from the Supervisor"
+        fi
     fi
-    if [ -z "$address" ] || [ "$address" = "null" ] \
-        || [ -z "$host_port" ] || [ "$host_port" = "null" ]; then
-        return 0
+
+    if [ -n "$address" ] && [ -n "$host_port" ]; then
+        LAN_BASE_URL="http://${address}:${host_port}"
+        bashio::log.info "LAN access: T3 Code answers at ${LAN_BASE_URL}"
+    elif [ -n "$host_port" ]; then
+        LAN_HINT="http://<Home Assistant IP>:${host_port}"
+    elif [ "$port_known" = "false" ] && [ "$address_known" = "true" ] && [ -n "$address" ]; then
+        LAN_HINT="http://${address}:<host port for ${PORT}/tcp>"
+    elif [ "$port_known" = "false" ]; then
+        LAN_HINT="http://<Home Assistant IP>:<host port for ${PORT}/tcp>"
     fi
-    echo "http://${address}:${host_port}"
 }
 
 # Mint a short-lived, single-use pairing code once the server is up, for
 # `t3 environment link` and for direct LAN pairing. It goes to the add-on log
 # only. Restart the add-on for a new one; unused codes expire after PAIRING_TTL.
 print_pairing_code() {
-    local lan_access="$1"
-    local base_url="" output token expires pair_url
+    local output token expires pair_url
     local base_args=()
 
-    if [ "$lan_access" = "true" ]; then
-        base_url=$(lan_base_url)
-        if [ -n "$base_url" ]; then
-            base_args=(--base-url "$base_url")
-        fi
+    if [ -n "$LAN_BASE_URL" ]; then
+        base_args=(--base-url "$LAN_BASE_URL")
     fi
 
     for _ in $(seq 1 60); do
@@ -424,8 +499,8 @@ print_pairing_code() {
                 bashio::log.info "Pairing code (single use, expires ${expires}): ${token}"
                 if [ -n "$pair_url" ]; then
                     bashio::log.info "Pairing link for devices on your network (same code, plain HTTP): ${pair_url}"
-                elif [ "$lan_access" = "true" ]; then
-                    bashio::log.info "For LAN pairing, use the code with http://<Home Assistant IP>:<host port mapped to ${PORT}/tcp> (the add-on could not read them from the Supervisor)"
+                elif [ -n "$LAN_HINT" ]; then
+                    bashio::log.info "For LAN pairing, use the code with ${LAN_HINT}"
                 fi
                 return 0
             fi
@@ -443,13 +518,14 @@ start_server() {
     # reaches the server on 127.0.0.1, so nothing needs to listen elsewhere.
     host_args=(--host 127.0.0.1)
     if [ "$lan_access" = "true" ]; then
-        bashio::log.warning "LAN access is on: anyone who can reach the mapped port and read a pairing code can control this add-on. Plain HTTP"
+        bashio::log.warning "LAN access is on: T3 Code accepts connections from your network over plain HTTP. Anyone who can reach it and read a pairing code can control this add-on, and anyone watching the network can read the traffic"
         host_args=(--host 0.0.0.0 --lan)
+        resolve_lan_address
     fi
 
     # A pairing code is only useful if a device can reach the server.
     if [ "$CONNECT_ROUTE" = "true" ] || [ "$lan_access" = "true" ]; then
-        print_pairing_code "$lan_access" &
+        print_pairing_code &
     else
         bashio::log.warning "No access route is configured, so no device can reach T3 Code and no pairing code is created. Set t3_connect_email (T3 Connect, recommended) or turn on lan_access, then restart"
     fi
