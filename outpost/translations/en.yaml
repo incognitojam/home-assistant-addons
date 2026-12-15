@@ -1,5 +1,13 @@
 ---
 configuration:
+  environment_name:
+    name: Environment name
+    description: >-
+      Name for this machine in your T3 Code apps, also used for its /config
+      project. It is shown in your T3 account and on every linked device, so
+      avoid private details such as an address. Changing it here renames both;
+      a rename made in a T3 Code app is kept until you change this. Empty means
+      Home Assistant.
   t3_connect_email:
     name: T3 Connect account email
     description: >-

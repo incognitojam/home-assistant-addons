@@ -32,11 +32,16 @@ ports:
 # updates, but only if they still validate. Never rename an option or narrow
 # its type (for example to `email`, or with a length range) unless every value
 # a user could have saved still passes.
+#
+# environment_name has no length range in the schema for the same reason;
+# run.sh trims it and falls back to "Home Assistant" for unusable values.
 options:
+  environment_name: "Home Assistant"
   t3_connect_email: ""
   lan_access: false
   claude_code_oauth_token: ""
 schema:
+  environment_name: str
   t3_connect_email: str
   lan_access: bool
   claude_code_oauth_token: password

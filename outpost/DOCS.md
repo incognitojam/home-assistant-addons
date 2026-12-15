@@ -16,7 +16,7 @@ Outpost is a Home Assistant add-on that runs a [T3 Code](https://github.com/ping
 
 1. Add this repository to Home Assistant: **Settings → Apps → App Store → ⋮ → Repositories**, and add `https://github.com/incognitojam/home-assistant-addons`.
 2. Find **Outpost for T3 Code** in the store and install it.
-3. Choose how you will reach it (next section), fill in the **Configuration** tab, and start the add-on.
+3. Choose how you will reach it (next section), fill in the **Configuration** tab, and start the add-on. **Environment name** is what your T3 Code apps call this machine; it defaults to "Home Assistant" (see [Names](#names)).
 4. Open the **Log** tab. Every start ends with lines that say how to connect.
 
 ## Reaching Outpost
@@ -29,8 +29,8 @@ T3 Connect links the add-on to your free T3 account through T3's relay. The add-
 
 1. In **Configuration**, set **T3 Connect account email** to the verified email address of your T3 account and save. Check it carefully: whoever owns that address can approve the request and then control the add-on.
 2. Start (or restart) the add-on. The log shows a line like `T3 Connect: … approve only if it shows code ABCD-1234`.
-3. On a device signed in to that account, open the account menu, then **T3 Connect**, check that the code matches, and approve. You have 7 days. The approval screen names the machine after the add-on's container hostname (something like `1a2b3c4d-outpost`, also printed in the log), not your Home Assistant name, because T3 Code takes that name from the operating system.
-4. The add-on links itself and appears in your T3 Code apps under your Home Assistant instance's name. From then on the log shows `T3 Connect: linked`.
+3. On a device signed in to that account, open the account menu, then **T3 Connect**, check that the code matches, and approve. You have 7 days. The approval screen names the machine after the add-on's container hostname (something like `1a2b3c4d-outpost`, also printed in the log), not the environment name, because T3 Code takes that name from the operating system.
+4. The add-on links itself and appears in your T3 Code apps under its environment name. From then on the log shows `T3 Connect: linked`.
 
 The add-on never receives your T3 account's sign-in. It uses one of your account's T3 Connect host machines: free accounts can link three, and paid T3 Chat plans more. To make new devices need your approval, turn on **Require approval for new devices** in **Settings → Sharing & access** for this environment in a T3 Code app.
 
@@ -94,7 +94,14 @@ The add-on gives both agents guidance about working safely on Home Assistant (ch
 
 ## Names
 
-The add-on names its T3 Code environment and the `/config` project after your Home Assistant instance (**Settings → System → General → Name**), and gives the project a house icon. If the instance still has the default name "Home", the host's name is used, else plain "Home Assistant". The log's `Naming: using …` line says which name it used and where it came from. When you rename the instance, the add-on follows on its next start, as long as the environment and project still have the name the add-on gave them. Once you rename either in T3 Code, or change the project's icon, the add-on leaves it alone. If you remove the `/config` project, T3 Code registers it again and the add-on names it again.
+The **Environment name** option names the add-on's T3 Code environment and its `/config` project, and the project gets a house icon. It defaults to "Home Assistant"; an empty value means the same. The name is shown in your T3 account and on every linked device, so don't put private details such as your address in it. The add-on doesn't read your Home Assistant instance's name or the host's name.
+
+You can rename in either place:
+
+- **In the option:** changing it renames both the environment and the project on the next start, even if you had renamed them in T3 Code.
+- **In a T3 Code app:** a rename there is kept for as long as the option keeps the value the add-on last applied. The same goes for the project's icon.
+
+Names longer than 64 characters, or containing control characters, aren't used: the log says so and the add-on uses "Home Assistant". The log's `Naming: using …` line shows the name applied. If you remove the `/config` project, T3 Code registers it again and the add-on names it again.
 
 ## What is stored where
 
@@ -102,6 +109,7 @@ Everything persists in the add-on's private storage, `/data`, and survives resta
 
 - `/data/t3`: T3 Code's database (projects, threads), pairings, settings, and its T3 Connect key.
 - `/data/home`: the home directory, with the Claude Code and Codex installations and their sign-ins (`.claude`, `.codex`).
+- `/data/npm`: global npm packages agents install, such as MCP servers. The image includes `npm`, `npx` and `sqlite3`.
 - `/data/options.json`: written by the Supervisor at each start, with your options, including the Claude token. The add-on reads its options from this file, and passes the token to T3 Code in its environment, so agents can read it with `env`.
 
 Add-on backups include all of this: your T3 Code history, provider sign-ins, and the Claude token. Protect backups with encryption. A backup restores only into this same add-on.

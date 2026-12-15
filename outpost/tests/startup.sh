@@ -87,6 +87,18 @@ identity() {
     '
 }
 
+# The environment name and the /config project's title, as JSON.
+names() {
+    docker exec "$1" bash -c '
+        session=$(t3 auth session issue --scope orchestration:read --ttl 2m --json)
+        bearer=$(jq -r .token <<< "$session")
+        projects=$(curl -fsS -H "Authorization: Bearer ${bearer}" http://127.0.0.1:3773/api/projects)
+        t3 auth session revoke "$(jq -r .sessionId <<< "$session")" >/dev/null
+        jq -c --arg env "$(jq -r ".environmentName // empty" /data/t3/userdata/settings.json)" \
+            "{environment: \$env, project: ([.projects[] | select(.workspaceRoot == \"/config\" and .deletedAt == null)][0].title)}" <<< "$projects"
+    '
+}
+
 # HTTP status of the web client at the container's own address, from a
 # sibling container: 000 when nothing answers.
 sibling_probe() {
@@ -155,6 +167,11 @@ sessions="$(docker exec "${run_id}-a" t3 auth session list --json \
 [[ "${sessions}" == "0" ]] || fail "${sessions} naming session(s) left active"
 pass "new threads default to auto, and the naming sessions are revoked"
 
+got="$(names "${run_id}-a")"
+[[ "${got}" == '{"environment":"Home Assistant","project":"Home Assistant"}' ]] \
+    || fail "expected the default name for the environment and project, got ${got}"
+pass "the environment and project get the default name"
+
 for args in "update" "--base-dir /tmp/elsewhere update" "up" "service install"; do
     # shellcheck disable=SC2086 # split the argument list on purpose
     if docker exec "${run_id}-a" t3 ${args} >/dev/null 2>&1; then
@@ -192,14 +209,23 @@ pass "the Claude token is read from /data/options.json"
 
 grep -qF -e 'Naming: keeping the environment name set in T3 Code' <<< "${logs}" \
     || fail "the add-on did not keep the owner's environment name"
-names="$(docker exec "${run_id}-b" jq -r .environmentName /data/t3/userdata/settings.json)"
-[[ "${names}" == "Owner Env" ]] || fail "the environment is named '${names}', expected the owner's name"
-pass "names the owner set in T3 Code are kept"
+got="$(names "${run_id}-b")"
+[[ "${got}" == '{"environment":"Owner Env","project":"Owner Project"}' ]] \
+    || fail "expected the owner's names to survive a restart, got ${got}"
+pass "names the owner set in T3 Code survive a restart while the option is unchanged"
 
-# 3. LAN access on: the server answers, but not without authentication.
+# 3. LAN access on, and environment_name changed to an awkward value (spaces
+# around it, a leading "-", quotes): the option wins over the owner's
+# renames, trimmed.
 docker rm -f "${run_id}-b" >/dev/null
-start "${run_id}-c" --env LAN_ACCESS=true
+start "${run_id}-c" --env LAN_ACCESS=true --env 'ENVIRONMENT_NAME=  -Test "Outpost"  '
 wait_for_log "${run_id}-c" 'Listening on http://0\.0\.0\.0:3773'
+wait_for_log "${run_id}-c" 'Naming: /config project is now' 90
+got="$(names "${run_id}-c")"
+[[ "${got}" == '{"environment":"-Test \"Outpost\"","project":"-Test \"Outpost\""}' ]] \
+    || fail "expected a changed environment_name to rename both, got ${got}"
+pass "changing environment_name renames the environment and project"
+
 port="$(host_port "${run_id}-c")"
 code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/api/projects")"
 [[ "${code}" == "401" ]] || fail "an unauthenticated API request returned ${code}, expected 401"
