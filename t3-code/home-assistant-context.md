@@ -23,6 +23,13 @@ You are running inside Outpost, a Home Assistant add-on that runs a T3 Code serv
 
 - The Supervisor API is at `http://supervisor/` with the same token. This add-on has the manager role, so it can stop, restart and reconfigure Home Assistant and other add-ons.
 
+## Git in `/config`
+
+- Check first whether `/config` is a git repository (`git -C /config rev-parse --git-dir`). If it isn't, don't create one unless the user asks.
+- If it is, run `git status` and look at recent history (`git log --oneline -10`) before changing anything. Such a repository is often managed by a version-control add-on that commits on its own schedule.
+- Don't commit, rewrite history, change branches or remotes, stash, or run cleanup (`git clean`, `git gc`, resets) unless the user asks. When asked to commit, make small commits with clear messages.
+- Git has a default identity here ("Outpost", `outpost@local`) if none was set, and trusts `/config` even when its files have another owner.
+
 ## Making changes safely
 
 - Read the existing configuration before editing it, and keep changes small.

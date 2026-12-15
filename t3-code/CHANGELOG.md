@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.5
+
+- Git in `/config`: the add-on marks `/config` as a safe directory, so git also works when the repository's files have another owner, and sets a default identity ("Outpost", `outpost@local`) only if none is set. An identity you set is kept.
+- Agent guidance on working in a `/config` that is a git repository, possibly managed by a version-control add-on.
+- npm is now version 11.21.3 from the npm registry instead of Debian's older npm, which makes the image about 100 MB smaller.
+
 ## 0.0.4
 
 - New **Environment name** option, default "Home Assistant", names the environment and the /config project. The add-on no longer reads your Home Assistant instance name or host name, so names it took from them change to the option's value on this update; names you set yourself in a T3 Code app are kept. Changing the option renames both.

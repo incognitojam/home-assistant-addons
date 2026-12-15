@@ -344,6 +344,26 @@ install_agent_context() {
     fi
 }
 
+# Git for agents, as Home Assistant's version-control add-ons do it: trust
+# /config even when its repository is owned by another user (a copied-in or
+# differently created repository), and give commits an identity when none is
+# set. The global config is ~/.gitconfig under /data/home, so it persists, and
+# an identity the owner or an agent sets is never overwritten.
+configure_git() {
+    if ! grep -qx /config <<< "$(git config --global --get-all safe.directory 2>/dev/null)"; then
+        git config --global --add safe.directory /config \
+            || bashio::log.warning "Could not add /config to git's safe.directory"
+    fi
+    if [ -z "$(git config --global user.name 2>/dev/null)" ]; then
+        git config --global user.name "Outpost" \
+            || bashio::log.warning "Could not set a default git user.name"
+    fi
+    if [ -z "$(git config --global user.email 2>/dev/null)" ]; then
+        git config --global user.email "outpost@local" \
+            || bashio::log.warning "Could not set a default git user.email"
+    fi
+}
+
 # Remember which options had a value at the last start (not the values), so a
 # value that disappears without the owner clearing it is pointed out.
 readonly OPTIONS_SEEN=/data/t3-code-options-seen.json
@@ -659,6 +679,7 @@ start_server() {
 
 main() {
     init_environment
+    configure_git
     configure_oauth_token
     seed_runtime_mode
     install_agent_context
