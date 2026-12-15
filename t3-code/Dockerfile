@@ -58,7 +58,9 @@ RUN set -eux; \
 
 COPY t3-wrapper.sh /usr/local/bin/t3
 COPY run.sh /run.sh
-RUN chmod a+x /usr/local/bin/t3 /run.sh
+COPY home-assistant-context.md /opt/home-assistant-context.md
+RUN chmod a+x /usr/local/bin/t3 /run.sh \
+    && chmod 644 /opt/home-assistant-context.md
 
 WORKDIR /config
 

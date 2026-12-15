@@ -1,17 +1,25 @@
-# T3 Code (trial)
+# T3 Code (unofficial)
 
-A Home Assistant add-on that runs a [T3 Code](https://github.com/pingdotgg/t3code) server on your Home Assistant machine, so the T3 Code app on your other devices can run Claude Code and Codex agents against your Home Assistant configuration.
+A Home Assistant add-on that runs a [T3 Code](https://github.com/pingdotgg/t3code) server on your Home Assistant machine, so the T3 Code apps on your other devices can run Claude Code and Codex agents on your Home Assistant configuration.
 
-This is a trial. It has no published image: Home Assistant builds it from source, and it is not listed for other users.
+Unofficial: not affiliated with, endorsed by or maintained by T3 Tools, Inc. It runs the official T3 Code release, unmodified and checksum-verified.
 
-- T3 Code 0.1.16, pinned and checked against the release's `SHA256SUMS`
-- Debian-based image for `amd64` and `aarch64`
-- Reached through T3 Connect (outbound only); direct LAN access is one opt-in switch
-- `/config` registered as a T3 Code project
-- T3 Code state, provider installations and sign-ins persist in `/data`
-- New threads default to Auto rather than Full access
+- Reached through T3 Connect, with nothing exposed on your network, or opt-in LAN access
+- `/config` as the agents' project, with the Home Assistant `ha` CLI and Supervisor access
+- Claude Code and Codex installed and signed in from the T3 Code app, kept across restarts and updates
 - Optional long-lived Claude token instead of a full Claude sign-in
-- Node.js included for Antigravity
-- Home Assistant `ha` CLI included
+- New threads start in Auto mode
+- Supports `amd64` and `aarch64`
 
-See [DOCS.md](DOCS.md) for setup and security notes.
+See [DOCS.md](DOCS.md) for setup, access routes and security notes.
+
+## Development
+
+CI builds both architectures natively and runs [`tests/startup.sh`](tests/startup.sh) against the image on the runner. It needs no Supervisor, credentials or T3 account. Run it locally after building:
+
+```bash
+docker build -t local/t3-code:test ./t3-code
+IMAGE=local/t3-code:test t3-code/tests/startup.sh
+```
+
+The pinned T3 Code release and its checksums are bumped by the **Update T3 Code** workflow (`.github/scripts/update-t3-code.sh`).

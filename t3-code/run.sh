@@ -299,6 +299,47 @@ seed_runtime_mode() {
     touch "$RUNTIME_MODE_MARKER"
 }
 
+# Give Claude Code and Codex the add-on's Home Assistant guidance, in their
+# global instruction locations under /data, never in /config, so a
+# /config/CLAUDE.md or /config/AGENTS.md stays the user's. Claude's copy is a
+# rules file the add-on owns and replaces on every start. Codex's AGENTS.md is
+# replaced only while it is still a copy the add-on wrote (tracked by a
+# checksum), so edits there are kept.
+install_agent_context() {
+    local source_file=/opt/home-assistant-context.md
+    local claude_rules="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/rules"
+    local codex_home="${CODEX_HOME:-$HOME/.codex}"
+    local codex_file="${codex_home}/AGENTS.md"
+    local stamp="${codex_home}/home-assistant-context.sha256"
+    local source_hash current_hash previous_hash=""
+
+    if mkdir -p "$claude_rules" && cp "$source_file" "${claude_rules}/home-assistant.md"; then
+        chmod 644 "${claude_rules}/home-assistant.md" 2>/dev/null || true
+    else
+        bashio::log.warning "Could not install Home Assistant guidance for Claude Code"
+    fi
+
+    source_hash=$(sha256sum "$source_file" | cut -d ' ' -f1)
+    [ -f "$stamp" ] && previous_hash=$(head -n 1 "$stamp" 2>/dev/null)
+    if [ -e "$codex_file" ] || [ -L "$codex_file" ]; then
+        current_hash=$(sha256sum "$codex_file" 2>/dev/null | cut -d ' ' -f1) || current_hash=""
+        if [ -L "$codex_file" ] || [ "$current_hash" = "$source_hash" ] \
+            || [ -z "$previous_hash" ] || [ "$current_hash" != "$previous_hash" ]; then
+            # Up to date, or someone else's file: leave it.
+            [ "$current_hash" = "$source_hash" ] && echo "$source_hash" > "$stamp"
+            return 0
+        fi
+    fi
+    if mkdir -p "$codex_home" && cp "$source_file" "${codex_file}.tmp" \
+        && mv "${codex_file}.tmp" "$codex_file"; then
+        chmod 644 "$codex_file" 2>/dev/null || true
+        echo "$source_hash" > "$stamp"
+    else
+        rm -f "${codex_file}.tmp"
+        bashio::log.warning "Could not install Home Assistant guidance for Codex"
+    fi
+}
+
 # Remember which options had a value at the last start (not the values), so a
 # value that disappears without the owner clearing it is pointed out.
 readonly OPTIONS_SEEN=/data/t3-code-options-seen.json
@@ -555,6 +596,7 @@ main() {
     init_environment
     configure_oauth_token
     seed_runtime_mode
+    install_agent_context
     request_t3_connect
     start_server
 }

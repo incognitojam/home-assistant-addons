@@ -122,6 +122,15 @@ jobs:
             local/codex-terminal:${{ matrix.arch }} \
             --test /tests/approval-defaults.test.mjs
 
+      # Runs several containers from the built image: fresh start, container
+      # replacement, LAN access off and on, and the Claude token option.
+      - name: Test T3 Code server startup
+        if: inputs.addon == 't3-code'
+        timeout-minutes: 6
+        env:
+          IMAGE: local/t3-code:${{ matrix.arch }}
+        run: t3-code/tests/startup.sh
+
       - name: Test Claude native launcher bootstrap
         if: inputs.addon == 'claude-terminal'
         timeout-minutes: 3

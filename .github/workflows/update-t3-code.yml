@@ -1,0 +1,92 @@
+name: Update T3 Code
+
+on:
+  schedule:
+    - cron: "47 8 * * *"
+  workflow_dispatch:
+    inputs:
+      t3_release:
+        description: T3 Code release to pin, for example 0.1.17. Leave blank for the latest stable release.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-t3-code
+  cancel-in-progress: false
+
+env:
+  BRANCH: automation/update-t3-code
+  GH_REPO: ${{ github.repository }}
+
+# Uses the same GitHub App as the Codex update, because GITHUB_TOKEN's pull
+# requests don't get a usable CI check. Unlike the Codex update, this one does
+# not enable auto-merge: a T3 Code release changes the whole server, including
+# its data, so a person merges it after CI passes, which publishes the release.
+jobs:
+  update:
+    name: Update and open pull request
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Create App token
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.CODEX_UPDATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CODEX_UPDATE_APP_PRIVATE_KEY }}
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          token: ${{ steps.app.outputs.token }}
+
+      - name: Update pinned T3 Code release
+        id: update
+        env:
+          T3_RELEASE_OVERRIDE: ${{ inputs.t3_release }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: .github/scripts/update-t3-code.sh
+
+      - name: Open or update pull request
+        if: steps.update.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          T3_RELEASE: ${{ steps.update.outputs.t3_release }}
+          PREVIOUS_T3_RELEASE: ${{ steps.update.outputs.previous_t3_release }}
+          ADDON_VERSION: ${{ steps.update.outputs.addon_version }}
+          PREVIOUS_ADDON_VERSION: ${{ steps.update.outputs.previous_addon_version }}
+        run: |
+          title="t3-code: update T3 Code to ${T3_RELEASE} (${ADDON_VERSION})"
+          number="$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[0].number // empty')"
+
+          # This release's pull request is already open and waiting for review.
+          if [[ -n "${number}" ]] \
+              && git fetch --depth=1 origin "${BRANCH}" \
+              && git show FETCH_HEAD:t3-code/Dockerfile | grep -qx "ARG T3_VERSION=${T3_RELEASE}"; then
+            echo "#${number} already pins T3 Code ${T3_RELEASE}."
+            exit 0
+          fi
+
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "$(gh api "users/${APP_SLUG}%5Bbot%5D" --jq .id)+${APP_SLUG}[bot]@users.noreply.github.com"
+          git checkout -B "${BRANCH}"
+          git commit -am "${title}"
+          git push --force origin "${BRANCH}"
+
+          body="$(printf '%s\n' \
+            "Updates the T3 Code server that t3-code runs and releases the add-on." \
+            "" \
+            "- T3 Code: \`${PREVIOUS_T3_RELEASE}\` → \`${T3_RELEASE}\` ([release notes](https://github.com/pingdotgg/t3code/releases/tag/v${T3_RELEASE}))" \
+            "- Add-on: \`${PREVIOUS_ADDON_VERSION}\` → \`${ADDON_VERSION}\`" \
+            "- Checksums from the release's \`SHA256SUMS\`." \
+            "" \
+            "Opened by the [Update T3 Code](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) workflow. Check the release notes, then merge once CI passes; merging publishes the release.")"
+          if [[ -n "${number}" ]]; then
+            gh pr edit "${number}" --title "${title}" --body "${body}"
+          else
+            gh pr create --base main --head "${BRANCH}" --title "${title}" --body "${body}"
+          fi

@@ -20,6 +20,12 @@
         "codex-terminal/**"
       ],
       "semanticCommitType": "codex-terminal"
+    },
+    {
+      "matchFileNames": [
+        "t3-code/**"
+      ],
+      "semanticCommitType": "t3-code"
     }
   ]
 }

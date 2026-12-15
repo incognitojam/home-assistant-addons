@@ -1,15 +1,14 @@
 # Changelog
 
-## 0.0.2
+## 0.1.0
 
-- Trial update: the changes below since the first trial build, offered as an update instead of a rebuild. Later trial builds bump the version on every push.
+First release.
 
-## 0.0.1
-
-- Trial release: T3 Code 0.1.16 server with `/config` as its project, T3 Connect requests from the add-on options, opt-in LAN access, and a single-use pairing code in the log on each start (with a ready-made LAN link when LAN access is on).
-- Names the T3 Code environment and the `/config` project after the Home Assistant instance, with a house icon on the project; names and icons changed in T3 Code are kept.
-- New threads default to Auto instead of Full access.
-- Optional long-lived Claude token (`claude_code_oauth_token`) instead of a full Claude sign-in.
-- Node.js included, for Antigravity and T3 Code's local device support.
-- LAN access is a single switch: port 3773 is published by default and answers only while LAN access is on. The log says when no host port is published or the address can't be read.
-- The log names where the environment name came from, and warns when a saved email or Claude token is empty at the next start.
+- Runs a T3 Code 0.1.16 server on your Home Assistant machine, so the T3 Code apps on your other devices can run Claude Code and Codex on your Home Assistant configuration in `/config`.
+- Reach it through T3 Connect, with nothing exposed on your network, or turn on LAN access to connect directly on port 3773.
+- Optional long-lived Claude token instead of a full Claude sign-in.
+- New threads start in Auto mode rather than Full access.
+- Names its T3 Code environment and `/config` project after your Home Assistant instance.
+- Gives Claude Code and Codex guidance about working safely on Home Assistant.
+- T3 Code's data, the agents' installations and their sign-ins persist across restarts and updates.
+- Unofficial: not affiliated with or endorsed by T3 Tools, Inc.
