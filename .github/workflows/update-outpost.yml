@@ -3,6 +3,11 @@ name: Update Outpost's T3 Code pin
 on:
   schedule:
     - cron: "47 8 * * *"
+  # An Outpost change on main (a release, or another note) makes an open update
+  # pull request stale; rebuild it now rather than at the next scheduled run.
+  push:
+    branches: [main]
+    paths: ["outpost/**"]
   workflow_dispatch:
     inputs:
       t3_release:
@@ -23,13 +28,15 @@ env:
 
 # Uses the same GitHub App as the Codex update, because GITHUB_TOKEN's pull
 # requests don't get a usable CI check. Unlike the Codex update, this one does
-# not enable auto-merge: a T3 Code release changes the whole server, including
-# its data, so a person merges it after CI passes, which publishes the release.
+# not enable auto-merge or release anything: it adds a change note, a person
+# checks T3 Code's release notes and merges it after CI passes, and the update
+# then goes out with Outpost's next release pull request.
 jobs:
   update:
     name: Update and open pull request
-    # The pull request is based on the checked-out ref, so only run from main.
-    if: github.ref == 'refs/heads/main'
+    # The pull request is based on the checked-out ref, so only run from main,
+    # and only here: forks don't have the App's secrets.
+    if: github.repository == 'incognitojam/home-assistant-addons' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
@@ -39,8 +46,8 @@ jobs:
         with:
           client-id: ${{ secrets.CODEX_UPDATE_APP_CLIENT_ID }}
           private-key: ${{ secrets.CODEX_UPDATE_APP_PRIVATE_KEY }}
-          # Only what this workflow uses: push the branch, open the pull
-          # request, read releases. No Actions access (no reruns, no merges).
+          # Only what this workflow uses: push the branch and open, edit or
+          # close the pull request. No Actions access (no reruns, no merges).
           permission-contents: write
           permission-pull-requests: write
 
@@ -53,77 +60,22 @@ jobs:
         id: update
         env:
           T3_RELEASE_OVERRIDE: ${{ inputs.t3_release }}
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          # Only for reading T3 Code's public releases: this workflow's own
+          # read-only token, not the App token.
+          UPSTREAM_TOKEN: ${{ github.token }}
         run: .github/scripts/update-outpost.sh
 
-      # main already pins this release or a newer one (for example after a
-      # bump by hand), so an open pull request from an earlier run is stale.
-      - name: Close a stale pull request
-        if: steps.update.outputs.changed == 'false'
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-        run: |
-          number="$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[0].number // empty')"
-          if [[ -n "${number}" ]]; then
-            pinned="$(awk -F= '/^ARG T3_VERSION=/ { print $2; exit }' outpost/Dockerfile)"
-            gh pr close "${number}" --delete-branch \
-              --comment "Closing: main already pins T3 Code ${pinned}, so this update is no longer needed."
-          fi
-
-      - name: Open or update pull request
-        if: steps.update.outputs.changed == 'true'
+      # Opens or updates the pull request, or closes it when main already
+      # pins this release or a newer one (for example after a bump by hand).
+      - name: Open, update or close pull request
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          CHANGED: ${{ steps.update.outputs.changed }}
           T3_RELEASE: ${{ steps.update.outputs.t3_release }}
           PREVIOUS_T3_RELEASE: ${{ steps.update.outputs.previous_t3_release }}
-          ADDON_VERSION: ${{ steps.update.outputs.addon_version }}
-          PREVIOUS_ADDON_VERSION: ${{ steps.update.outputs.previous_addon_version }}
           REQUESTED_RELEASE: ${{ inputs.t3_release }}
         run: |
-          title="outpost: update T3 Code to ${T3_RELEASE} (${ADDON_VERSION})"
-          number="$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[0].number // empty')"
-
-          # Closing a pull request for a T3 Code release without merging it
-          # skips that release; a scheduled run doesn't reopen it. A manual run
-          # that names the release does.
-          if [[ -z "${number}" && -z "${REQUESTED_RELEASE}" ]]; then
-            skipped="$(gh pr list --head "${BRANCH}" --state closed --limit 50 --json title,mergedAt \
-              --jq "[.[] | select(.mergedAt == null and (.title | contains(\"T3 Code to ${T3_RELEASE} \")))] | length")"
-            if [[ "${skipped}" != "0" ]]; then
-              echo "A pull request for T3 Code ${T3_RELEASE} was closed without merging; skipping this release."
-              exit 0
-            fi
-          fi
-
-          # Leave the open pull request alone only if it still pins this
-          # release and the add-on version main's next release would get.
-          # Otherwise (main has moved, for example a manual release took that
-          # version), rebuild the branch from main.
-          if [[ -n "${number}" ]] \
-              && git fetch --depth=1 origin "${BRANCH}" \
-              && git show FETCH_HEAD:outpost/Dockerfile | grep -qx "ARG T3_VERSION=${T3_RELEASE}" \
-              && git show FETCH_HEAD:outpost/config.yaml | grep -qx "version: \"${ADDON_VERSION}\""; then
-            echo "#${number} already pins T3 Code ${T3_RELEASE} as add-on ${ADDON_VERSION}."
-            exit 0
-          fi
-
           git config user.name "${APP_SLUG}[bot]"
           git config user.email "$(gh api "users/${APP_SLUG}%5Bbot%5D" --jq .id)+${APP_SLUG}[bot]@users.noreply.github.com"
-          git checkout -B "${BRANCH}"
-          git commit -am "${title}"
-          git push --force origin "${BRANCH}"
-
-          body="$(printf '%s\n' \
-            "Updates the T3 Code server that Outpost runs and releases the add-on." \
-            "" \
-            "- T3 Code: \`${PREVIOUS_T3_RELEASE}\` → \`${T3_RELEASE}\` ([release notes](https://github.com/pingdotgg/t3code/releases/tag/v${T3_RELEASE}))" \
-            "- Add-on: \`${PREVIOUS_ADDON_VERSION}\` → \`${ADDON_VERSION}\`" \
-            "- Checksums from the release's \`SHA256SUMS\`." \
-            "" \
-            "Opened by the [Update T3 Code](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) workflow. Check the release notes, then merge once CI passes; merging publishes the release.")"
-          if [[ -n "${number}" ]]; then
-            gh pr edit "${number}" --title "${title}" --body "${body}"
-          else
-            gh pr create --base main --head "${BRANCH}" --title "${title}" --body "${body}"
-          fi
+          .github/scripts/outpost-update-pr.sh

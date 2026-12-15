@@ -97,6 +97,39 @@ jobs:
             echo "keys=$(jq -c 'map("\(.addon)/\(.arch)")' <<< "${targets}")"
           } >> "${GITHUB_OUTPUT}"
 
+  # Kept out of check, so a bad note can't hold up publishing on main.
+  changes:
+    name: Change notes
+    runs-on: ubuntu-26.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # A pull request's merge commit and its base, to see what it changes.
+          fetch-depth: 2
+
+      - name: Validate change notes
+        run: .github/scripts/changes.sh check
+
+      # Fails a pull request that would release an add-on without a new,
+      # unpublished version and a matching changelog section, such as a release
+      # branch built before main's version moved.
+      - name: Check releases in this pull request
+        if: github.event_name == 'pull_request'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .github/scripts/changes.sh guard HEAD^1
+
+      # A reminder, not a failure: plenty of changes to shipped files need no
+      # changelog entry, and Renovate can't write notes.
+      - name: Remind about missing change notes
+        if: github.event_name == 'pull_request'
+        run: .github/scripts/changes.sh review HEAD^1
+
   claude:
     name: Validate claude-terminal
     needs: check
@@ -174,7 +207,10 @@ jobs:
 
   ci:
     name: CI
-    needs: [check, claude, codex, outpost]
+    # Every job listed here must succeed. The gate below is derived from this
+    # list: an add-on validation job <key> may also be skipped when check's
+    # validate_<key> output is "false". To add an add-on, add its job here.
+    needs: [check, changes, claude, codex, outpost]
     if: always()
     runs-on: ubuntu-slim
     timeout-minutes: 2
@@ -184,9 +220,8 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           echo "$NEEDS" | jq -e '
-            def passed($job; $wanted):
-              .[$job].result == "success"
-              or (.[$job].result == "skipped" and .check.outputs[$wanted] == "false");
-            .check.result == "success" and passed("claude"; "validate_claude") and passed("codex"; "validate_codex")
-              and passed("outpost"; "validate_outpost")
+            .check.outputs as $check
+            | .check.result == "success"
+              and (to_entries | all(.value.result == "success"
+                or (.value.result == "skipped" and $check["validate_" + .key] == "false")))
           '

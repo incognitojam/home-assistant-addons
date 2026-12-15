@@ -3,6 +3,12 @@ name: Update Codex CLI
 on:
   schedule:
     - cron: "17 8 * * *"
+  # A codex-terminal change on main (a release, or a note this release should
+  # take with it) makes an open update pull request stale; rebuild it now
+  # rather than at the next scheduled run.
+  push:
+    branches: [main]
+    paths: ["codex-terminal/**"]
   workflow_dispatch:
     inputs:
       codex_release:
@@ -28,6 +34,9 @@ env:
 jobs:
   update:
     name: Update and enable auto-merge
+    # The pull request is based on the checked-out ref, so only run from main,
+    # and only here: forks don't have the App's secrets.
+    if: github.repository == 'incognitojam/home-assistant-addons' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
@@ -37,6 +46,11 @@ jobs:
         with:
           client-id: ${{ secrets.CODEX_UPDATE_APP_CLIENT_ID }}
           private-key: ${{ secrets.CODEX_UPDATE_APP_PRIVATE_KEY }}
+          # Push the branch, open and edit the pull request, turn auto-merge
+          # on or off, and rerun failed Build jobs.
+          permission-actions: write
+          permission-contents: write
+          permission-pull-requests: write
 
       - name: Checkout
         uses: actions/checkout@v7
@@ -47,10 +61,14 @@ jobs:
         id: update
         env:
           CODEX_RELEASE_OVERRIDE: ${{ inputs.codex_release }}
+          # To keep an open pull request's release if it is newer than npm's.
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
         run: .github/scripts/update-codex-terminal.sh
 
-      - name: Open pull request and enable auto-merge
-        if: steps.update.outputs.changed == 'true'
+      # Opens or updates the pull request, or closes it when main already pins
+      # this release or a newer one (for example after a bump by hand).
+      - name: Open, update or close pull request
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
@@ -58,48 +76,9 @@ jobs:
           PREVIOUS_CODEX_RELEASE: ${{ steps.update.outputs.previous_codex_release }}
           ADDON_VERSION: ${{ steps.update.outputs.addon_version }}
           PREVIOUS_ADDON_VERSION: ${{ steps.update.outputs.previous_addon_version }}
+          OTHER_NOTES: ${{ steps.update.outputs.other_notes }}
+          CHANGED: ${{ steps.update.outputs.changed }}
         run: |
-          title="codex-terminal: update Codex CLI to ${CODEX_RELEASE} (${ADDON_VERSION})"
-          number="$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[0].number // empty')"
-
-          # This release's pull request is already open, so a failed check is
-          # holding it. Retry once a day: auto-merge finishes it if the retry
-          # passes. A real failure just fails again.
-          if [[ -n "${number}" ]] \
-              && git fetch --depth=1 origin "${BRANCH}" \
-              && git show FETCH_HEAD:codex-terminal/Dockerfile | grep -qx "ARG CODEX_RELEASE=${CODEX_RELEASE}"; then
-            sha="$(git rev-parse FETCH_HEAD)"
-            gh pr merge "${number}" --auto --squash --match-head-commit "${sha}" \
-              --subject "${title} (#${number})" --body ""
-            run_id="$(gh run list --workflow build.yml --event pull_request --commit "${sha}" --status failure \
-              --json databaseId --jq '.[0].databaseId // empty')"
-            if [[ -n "${run_id}" ]]; then
-              echo "Retrying failed jobs in Build run ${run_id} for #${number}"
-              gh run rerun "${run_id}" --failed
-            else
-              echo "#${number} has no failed Build run to retry."
-            fi
-            exit 0
-          fi
-
           git config user.name "${APP_SLUG}[bot]"
           git config user.email "$(gh api "users/${APP_SLUG}%5Bbot%5D" --jq .id)+${APP_SLUG}[bot]@users.noreply.github.com"
-          git checkout -B "${BRANCH}"
-          git commit -am "${title}"
-          git push --force origin "${BRANCH}"
-
-          body="$(printf '%s\n' \
-            "Updates the Codex CLI that codex-terminal installs and releases the add-on." \
-            "" \
-            "- Codex: \`${PREVIOUS_CODEX_RELEASE}\` → \`${CODEX_RELEASE}\`" \
-            "- Add-on: \`${PREVIOUS_ADDON_VERSION}\` → \`${ADDON_VERSION}\`" \
-            "" \
-            "Opened by the [Update Codex CLI](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) workflow. GitHub merges it once CI passes, which publishes the release.")"
-          if [[ -n "${number}" ]]; then
-            gh pr edit "${number}" --title "${title}" --body "${body}"
-          else
-            gh pr create --base main --head "${BRANCH}" --title "${title}" --body "${body}"
-            number="$(gh pr view "${BRANCH}" --json number --jq .number)"
-          fi
-          gh pr merge "${number}" --auto --squash --match-head-commit "$(git rev-parse HEAD)" \
-            --subject "${title} (#${number})" --body ""
+          .github/scripts/codex-update-pr.sh

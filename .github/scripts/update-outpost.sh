@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Pins Outpost to a newer T3 Code release, with the Linux archive checksums
-# from that release's SHA256SUMS, and bumps the add-on patch version.
+# from that release's SHA256SUMS, and adds a patch change note for it. It
+# doesn't release the add-on: once merged, the note goes out with Outpost's
+# next release pull request, like any other change.
 # Uses T3_RELEASE_OVERRIDE if set, otherwise the latest stable GitHub release.
 set -euo pipefail
 
-addon_dir="${ADDON_DIR:-outpost}"
+cd "$(git rev-parse --show-toplevel)"
+addon_dir="outpost"
 dockerfile="${addon_dir}/Dockerfile"
-config="${addon_dir}/config.yaml"
-changelog="${addon_dir}/CHANGELOG.md"
 repo="pingdotgg/t3code"
 
 write_output() {
@@ -40,19 +41,20 @@ t3_release="${T3_RELEASE_OVERRIDE:-}"
 if [[ -z "${t3_release}" ]]; then
     # GitHub's latest release is the stable channel; nightlies are prereleases.
     auth=()
-    if [[ -n "${GH_TOKEN:-}" ]]; then
-        # Authenticated requests aren't subject to the low anonymous rate limit.
-        auth=(-H "Authorization: Bearer ${GH_TOKEN}")
+    if [[ -n "${UPSTREAM_TOKEN:-}" ]]; then
+        # Authenticated requests aren't subject to the low anonymous rate
+        # limit. This is the workflow's read-only GITHUB_TOKEN, never the App
+        # token that can write here: that has no business in another
+        # organisation's API.
+        auth=(-H "Authorization: Bearer ${UPSTREAM_TOKEN}")
     fi
-    t3_release="$(curl -fsSL "${auth[@]}" "https://api.github.com/repos/${repo}/releases/latest" | jq -r .tag_name)"
+    t3_release="$(curl -fsSL ${auth[@]+"${auth[@]}"} "https://api.github.com/repos/${repo}/releases/latest" | jq -r .tag_name)"
 fi
 t3_release="${t3_release#v}"
 validate_version "T3 Code release" "${t3_release}"
 
 current_t3_release="$(awk -F= '/^ARG T3_VERSION=/ { print $2; exit }' "${dockerfile}")"
-current_addon_version="$(awk -F': *' '/^version:/ { gsub(/"/, "", $2); print $2; exit }' "${config}")"
 validate_version "current T3 Code release" "${current_t3_release}"
-validate_version "add-on" "${current_addon_version}"
 
 if ! version_gt "${t3_release}" "${current_t3_release}"; then
     write_output changed false
@@ -73,24 +75,15 @@ checksum() {
 sha_arm64="$(checksum arm64)"
 sha_x64="$(checksum x64)"
 
-addon_version="$(awk -v v="${current_addon_version}" 'BEGIN { split(v, p, "."); printf "%d.%d.%d\n", p[1], p[2], p[3] + 1 }')"
-
 perl -pi -e "s/^ARG T3_VERSION=.*/ARG T3_VERSION=${t3_release}/" "${dockerfile}"
 perl -pi -e "s/^ARG T3_SHA256_ARM64=.*/ARG T3_SHA256_ARM64=${sha_arm64}/" "${dockerfile}"
 perl -pi -e "s/^ARG T3_SHA256_X64=.*/ARG T3_SHA256_X64=${sha_x64}/" "${dockerfile}"
-perl -pi -e "s/^version: .*/version: \"${addon_version}\"/" "${config}"
 
-ENTRY="## ${addon_version}
-
-### Maintenance
-- Update T3 Code to ${t3_release}.
-
-" perl -0pi -e 's/\A(# Changelog\n\n)/$1$ENV{ENTRY}/' "${changelog}"
+mkdir -p "${addon_dir}/changes"
+printf -- '---\nbump: patch\ntype: maintenance\n---\n- Update T3 Code to %s ([release notes](https://github.com/%s/releases/tag/v%s)).\n' \
+    "${t3_release}" "${repo}" "${t3_release}" > "${addon_dir}/changes/t3-code-${t3_release}.md"
 
 write_output changed true
 write_output t3_release "${t3_release}"
 write_output previous_t3_release "${current_t3_release}"
-write_output addon_version "${addon_version}"
-write_output previous_addon_version "${current_addon_version}"
-printf 'Updated T3 Code %s -> %s, add-on %s -> %s\n' \
-    "${current_t3_release}" "${t3_release}" "${current_addon_version}" "${addon_version}"
+printf 'Updated T3 Code %s -> %s\n' "${current_t3_release}" "${t3_release}"
