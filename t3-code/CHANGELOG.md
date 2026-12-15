@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.3
+
+- Trial update with the review fixes from the release branch: a T3 Connect request is matched by the full email address, an unreadable T3 Connect state changes nothing, a linked add-on warns when the email no longer matches, backups stop the add-on, names starting with "-" apply, names you set in T3 Code are kept, `t3 up` is refused, and Claude Code and Codex get Home Assistant guidance.
+
 ## 0.0.2
 
 - Trial update: the changes below since the first trial build, offered as an update instead of a rebuild. Later trial builds bump the version on every push.

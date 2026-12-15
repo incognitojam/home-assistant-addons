@@ -6,8 +6,9 @@ configuration:
       Verified email address of your T3 account. On start, the add-on asks that
       account to add this machine to T3 Connect, and logs a code to check before
       you approve it from a signed-in device. Whoever owns this address can
-      control the add-on, so check it carefully. Leave empty to not use T3
-      Connect.
+      control the add-on, so check it carefully. Only needed to make the
+      request: once linked, the field can be empty. To unlink, deregister the
+      machine in a T3 Code app.
   lan_access:
     name: LAN access
     description: >-
@@ -25,4 +26,4 @@ configuration:
 network:
   3773/tcp: >-
     T3 Code server, plain HTTP. Answers only when the LAN access option is
-    on; otherwise connections are refused.
+    on; otherwise nothing answers on it.
