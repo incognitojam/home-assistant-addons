@@ -1,5 +1,5 @@
 #!/bin/sh
-# `t3` for shells and agents inside the add-on: always use the add-on's
+# `t3` for shells and agents inside Outpost: always use the add-on's
 # persistent home and T3 Code data directory, which hold the running server's
 # state, unless the caller chose another data directory.
 export HOME=/data/home
@@ -30,7 +30,7 @@ for arg in "$@"; do
 done
 case "$subcommand" in
     update | install | uninstall | service | up)
-        echo "t3 ${subcommand} is not available in the T3 Code add-on: the add-on's own updates bring new T3 Code versions, and the add-on runs the server itself." >&2
+        echo "t3 ${subcommand} is not available in Outpost: Outpost's own updates bring new T3 Code versions, and Outpost runs the server itself." >&2
         exit 1
         ;;
 esac

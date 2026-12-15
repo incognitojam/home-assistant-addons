@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.4
+
+- New **Environment name** option, default "Home Assistant", names the environment and the /config project. The add-on no longer reads your Home Assistant instance name or host name, so names it took from them change to the option's value on this update; names you set yourself in a T3 Code app are kept. Changing the option renames both.
+- `npm`, `npx` and `sqlite3` are included; global npm installs persist in `/data/npm`.
+- Agent guidance mentions npm, sqlite3 and searching `home-assistant.log`. Log lines and guidance call the add-on Outpost, the release name.
+
 ## 0.0.3
 
 - Trial update with the review fixes from the release branch: a T3 Connect request is matched by the full email address, an unreadable T3 Connect state changes nothing, a linked add-on warns when the email no longer matches, backups stop the add-on, names starting with "-" apply, names you set in T3 Code are kept, `t3 up` is refused, and Claude Code and Codex get Home Assistant guidance.

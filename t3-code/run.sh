@@ -45,7 +45,7 @@ get_addon_option() {
 # Connect key, the Claude and Codex installs T3 sets up, and their sign-ins)
 # lives under /data, which survives restarts and updates.
 init_environment() {
-    bashio::log.info "Initializing T3 Code environment in /data..."
+    bashio::log.info "Initializing Outpost in /data..."
 
     if ! mkdir -p \
         /data/home/.local/bin \
@@ -53,6 +53,7 @@ init_environment() {
         /data/.cache \
         /data/.local/state \
         /data/.local/share \
+        /data/npm/bin \
         "$T3_HOME"; then
         bashio::log.error "Failed to create persistent directories in /data"
         exit 1
@@ -65,8 +66,11 @@ init_environment() {
     export XDG_STATE_HOME=/data/.local/state
     export XDG_DATA_HOME=/data/.local/share
     export T3CODE_HOME="$T3_HOME"
+    # Global npm installs (MCP servers, tools agents add) persist in /data, as
+    # in the Codex terminal add-on.
+    export NPM_CONFIG_PREFIX=/data/npm
     # Claude's and Codex's installers put their commands in ~/.local/bin.
-    export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
+    export PATH="$HOME/.local/bin:/data/npm/bin:/usr/local/bin:$PATH"
     # Claude Code needs this marker to accept full-access (bypass) mode as
     # root. The add-on container is the boundary, as in claude-terminal.
     export IS_SANDBOX=1
@@ -95,34 +99,30 @@ is_addon_project_title() {
 # Lucide's plain house outline, as T3 Code's icon picker stores it.
 readonly PROJECT_ICON='{"kind":"lucide","name":"house","color":"gray"}'
 
-# Home Assistant's name for this instance (Settings → System → General), from
-# Core's API through the Supervisor proxy. Core starts after add-ons with
-# `startup: services`, so this fails until Core answers.
-ha_location_name() {
-    if [ -n "${HA_LOCATION_NAME:-}" ]; then
-        printf '%s\n' "$HA_LOCATION_NAME"
-        return 0
+# The name for the environment and the /config project, from the
+# environment_name option. An empty, whitespace-only or unusable value falls
+# back to "Home Assistant" with a log line saying why. The add-on reads
+# nothing else for names: not the Home Assistant instance name (often a street
+# address) or the host name, since the environment name is shown in the T3
+# account and on every linked device.
+readonly DEFAULT_ENVIRONMENT_NAME="Home Assistant"
+readonly MAX_NAME_LENGTH=64
+configured_name() {
+    local name
+    name=$(get_addon_option 'environment_name' "$DEFAULT_ENVIRONMENT_NAME" "${ENVIRONMENT_NAME:-}")
+    # Trim surrounding whitespace; keep inner spaces.
+    name="${name#"${name%%[![:space:]]*}"}"
+    name="${name%"${name##*[![:space:]]}"}"
+    if [ -z "$name" ]; then
+        name="$DEFAULT_ENVIRONMENT_NAME"
+    elif [[ "$name" =~ [[:cntrl:]] ]]; then
+        bashio::log.error "Naming: environment_name contains control characters; using \"${DEFAULT_ENVIRONMENT_NAME}\""
+        name="$DEFAULT_ENVIRONMENT_NAME"
+    elif [ "${#name}" -gt "$MAX_NAME_LENGTH" ]; then
+        bashio::log.error "Naming: environment_name is longer than ${MAX_NAME_LENGTH} characters; using \"${DEFAULT_ENVIRONMENT_NAME}\""
+        name="$DEFAULT_ENVIRONMENT_NAME"
     fi
-    [ -n "${SUPERVISOR_TOKEN:-}" ] || return 1
-    curl -fsS -m 3 -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" \
-        http://supervisor/core/api/config 2>/dev/null \
-        | jq -er '.location_name | select(type == "string" and length > 0)'
-}
-
-# The host's network name from the Supervisor (/host/info). Returns 1 if it is
-# the default "homeassistant" and 2 if the Supervisor could not be asked.
-ha_hostname() {
-    local hostname="${HA_HOSTNAME:-}"
-    if [ -z "$hostname" ]; then
-        hostname=$(bashio::host.hostname 2>/dev/null) || return 2
-    fi
-    if [ -z "$hostname" ] || [ "$hostname" = "null" ]; then
-        return 2
-    fi
-    if [ "$hostname" = "homeassistant" ]; then
-        return 1
-    fi
-    printf '%s\n' "$hostname"
+    printf '%s\n' "$name"
 }
 
 # Talk to the running server's HTTP API with a short-lived session that is
@@ -156,62 +156,39 @@ read_project() {
             | {id, title, projectIcon}'
 }
 
-# Name the environment and the /config project after Home Assistant's
-# instance name, else the host's name, else plain "Home Assistant" (also used
-# when the instance has the default name "Home"). Runs in the background once the
-# server is up, waiting up to 5 minutes for Core after a boot.
+# Name the environment and the /config project from the environment_name
+# option. The option is the owner's explicit choice, so changing it renames
+# both. A rename done in T3 Code is kept for as long as the option keeps the
+# value the add-on last applied. Runs in the background once the server is up.
 apply_names() {
-    local base="" attempt env_name project_title settings current state_env state_project
+    local env_name project_title settings current state_env state_project
     local project="" current_icon payload state_icon title_ours=false
-    local state_project_id initialized project_id=""
+    local state_project_id initialized project_id="" state_option option_changed=false
     settings="$T3_HOME/userdata/settings.json"
 
-    local source="" why=""
-    for attempt in $(seq 1 60); do
-        if base=$(ha_location_name); then
-            break
-        fi
-        base=""
-        [ -n "${SUPERVISOR_TOKEN:-}" ] || break
-        [ "$attempt" -eq 1 ] && bashio::log.info "Naming: waiting for Home Assistant Core to read the instance name"
-        sleep 5
-    done
-    # "Home" is Home Assistant's default name and says nothing.
-    if [ "$base" = "Home" ]; then
-        why="the instance has the default name \"Home\""
-        base=""
-    elif [ -n "$base" ]; then
-        source="the instance name from Home Assistant Core"
-    else
-        why="Home Assistant Core did not answer"
-    fi
-    if [ -z "$base" ]; then
-        local host_status=0
-        base=$(ha_hostname) || host_status=$?
-        if [ "$host_status" -eq 0 ]; then
-            source="the host's name from the Supervisor, because ${why}"
-        elif [ "$host_status" -eq 1 ]; then
-            base=""
-            source="the fallback, because ${why} and the host has the default name"
-        else
-            base=""
-            source="the fallback, because ${why} and the host's name could not be read"
-        fi
-    fi
-    env_name="${base:-Home Assistant}"
-    bashio::log.info "Naming: using \"${env_name}\", ${source}"
+    env_name=$(configured_name)
     project_title="$env_name"
+    bashio::log.info "Naming: using \"${env_name}\" from environment_name"
 
     state_env=$(jq -r '.environment // empty' "$NAMES_STATE" 2>/dev/null) || state_env=""
     state_project=$(jq -r '.project // empty' "$NAMES_STATE" 2>/dev/null) || state_project=""
     state_icon=$(jq -r '.icon // false' "$NAMES_STATE" 2>/dev/null) || state_icon=false
     [ "$state_icon" = "true" ] || state_icon=false
     state_project_id=$(jq -r '.projectId // empty' "$NAMES_STATE" 2>/dev/null) || state_project_id=""
+    # The option value last applied. Absent on installs from before the
+    # option existed, whose names were derived by the add-on and so are
+    # renamed by the ownership rules below, not by this.
+    state_option=$(jq -r '.option // empty' "$NAMES_STATE" 2>/dev/null) || state_option=""
+    if [ -n "$state_option" ] && [ "$state_option" != "$env_name" ]; then
+        option_changed=true
+        bashio::log.info "Naming: environment_name changed, so the environment and project are renamed"
+    fi
     initialized=false
     [ -f "$NAMES_STATE" ] && initialized=true
 
     current=$(jq -r '.environmentName // empty' "$settings" 2>/dev/null) || current=""
-    if [ -z "$current" ] || { [ -n "$state_env" ] && [ "$current" = "$state_env" ]; } \
+    if [ "$option_changed" = "true" ] || [ -z "$current" ] \
+        || { [ -n "$state_env" ] && [ "$current" = "$state_env" ]; } \
         || { [ "$initialized" = "false" ] && is_addon_environment_name "$current"; }; then
         # `--` lets a name that starts with "-" through as a name.
         if [ "$current" = "$env_name" ] || t3 environment name -- "$env_name" >/dev/null 2>&1; then
@@ -221,7 +198,7 @@ apply_names() {
             bashio::log.warning "Naming: could not rename the environment"
         fi
     else
-        bashio::log.info "Naming: keeping the environment name set in T3 Code"
+        bashio::log.info "Naming: keeping the environment name set in T3 Code; change environment_name to rename it from here"
     fi
 
     # Issue the read session only once the server answers: a session revoked
@@ -251,7 +228,8 @@ apply_names() {
     fi
     if [ -z "$current" ]; then
         bashio::log.warning "Naming: could not read the /config project"
-    elif { [ -n "$state_project" ] && [ "$current" = "$state_project" ]; } \
+    elif [ "$option_changed" = "true" ] \
+        || { [ -n "$state_project" ] && [ "$current" = "$state_project" ]; } \
         || { [ "$initialized" = "false" ] && is_addon_project_title "$current"; }; then
         title_ours=true
         if [ "$current" = "$project_title" ] || t3 project rename -- /config "$project_title" >/dev/null 2>&1; then
@@ -261,7 +239,7 @@ apply_names() {
             bashio::log.warning "Naming: could not rename the /config project"
         fi
     else
-        bashio::log.info "Naming: keeping the /config project title set in T3 Code"
+        bashio::log.info "Naming: keeping the /config project title set in T3 Code; change environment_name to rename it from here"
     fi
 
     # Give the project a house icon, once, while its title is still the
@@ -287,8 +265,8 @@ apply_names() {
     fi
 
     if ! jq -n --arg environment "$state_env" --arg project "$state_project" --argjson icon "$state_icon" \
-        --arg projectId "${project_id:-$state_project_id}" \
-        '{environment: $environment, project: $project, icon: $icon, projectId: $projectId}' > "${NAMES_STATE}.tmp" \
+        --arg projectId "${project_id:-$state_project_id}" --arg option "$env_name" \
+        '{environment: $environment, project: $project, icon: $icon, projectId: $projectId, option: $option}' > "${NAMES_STATE}.tmp" \
         || ! mv "${NAMES_STATE}.tmp" "$NAMES_STATE"; then
         rm -f "${NAMES_STATE}.tmp"
     fi

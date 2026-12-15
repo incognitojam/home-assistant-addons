@@ -16,6 +16,10 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # and tar for the Claude and Codex installers T3 runs from its Set up button.
 # T3 needs a `node` on PATH for Antigravity and its sign-in, and for local
 # device support; Debian 13 ships Node.js 20, fixed with the pinned base image.
+# npm (with npx) is for MCP servers and tools agents install, and sqlite3 for
+# inspecting SQLite files such as Home Assistant's database; nothing else in
+# the image, T3 Code or the providers supplies them. Left out because a
+# provider brings its own: bubblewrap (Codex ships bwrap).
 # hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -27,10 +31,12 @@ RUN apt-get update \
         libstdc++6 \
         nano \
         nodejs \
+        npm \
         openssh-client \
         procps \
         python3 \
         ripgrep \
+        sqlite3 \
         tar \
         unzip \
     && rm -rf /var/lib/apt/lists/*
