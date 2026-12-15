@@ -172,6 +172,13 @@ got="$(names "${run_id}-a")"
     || fail "expected the default name for the environment and project, got ${got}"
 pass "the environment and project get the default name"
 
+git_setup="$(docker exec "${run_id}-a" bash -c 'export HOME=/data/home; printf "%s|%s|%s" "$(git config --global user.name)" "$(git config --global user.email)" "$(git config --global --get-all safe.directory | tr "\n" " ")"')"
+[[ "${git_setup}" == "Outpost|outpost@local|/config " ]] \
+    || fail "expected git's default identity and safe.directory /config, got ${git_setup}"
+# An identity set by the owner or an agent survives the next start.
+docker exec "${run_id}-a" bash -c 'export HOME=/data/home; git config --global user.name "Owner Name"'
+pass "git gets a default identity and trusts /config"
+
 for args in "update" "--base-dir /tmp/elsewhere update" "up" "service install"; do
     # shellcheck disable=SC2086 # split the argument list on purpose
     if docker exec "${run_id}-a" t3 ${args} >/dev/null 2>&1; then
@@ -213,6 +220,11 @@ got="$(names "${run_id}-b")"
 [[ "${got}" == '{"environment":"Owner Env","project":"Owner Project"}' ]] \
     || fail "expected the owner's names to survive a restart, got ${got}"
 pass "names the owner set in T3 Code survive a restart while the option is unchanged"
+
+git_setup="$(docker exec "${run_id}-b" bash -c 'export HOME=/data/home; printf "%s|%s" "$(git config --global user.name)" "$(git config --global --get-all safe.directory | wc -l)"')"
+[[ "${git_setup}" == "Owner Name|1" ]] \
+    || fail "expected the owner's git name kept and one safe.directory entry, got ${git_setup}"
+pass "a git identity set later is kept, and safe.directory isn't duplicated"
 
 # 3. LAN access on, and environment_name changed to an awkward value (spaces
 # around it, a leading "-", quotes): the option wins over the owner's

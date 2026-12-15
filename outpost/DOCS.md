@@ -87,10 +87,18 @@ Agents here work on your **live** Home Assistant configuration as root. What the
 
 T3 Code normally starts new threads in **Full access**, where agents act without asking. On its first start, this add-on changes that default to **Auto** if you haven't chosen one. In Auto, each provider uses its own automatic-approval mode, so what runs without asking differs by provider. You can pick another mode for any thread, or change the default in T3 Code's settings. The add-on doesn't change it again.
 
-- **Claude Code** works in every mode. For **Full access**, the add-on sets `IS_SANDBOX=1`, without which Claude Code refuses that mode as root. That marker tells Claude Code it is in a sandbox; here the boundary is the add-on's container, which can still change your configuration and talk to the Supervisor.
+- **Claude Code** works in every mode, including with a long-lived token in Auto (confirmed on a Raspberry Pi 5). For **Full access**, the add-on sets `IS_SANDBOX=1`, without which Claude Code refuses that mode as root. That marker tells Claude Code it is in a sandbox; here the boundary is the add-on's container, which can still change your configuration and talk to the Supervisor.
 - **Codex** in Auto runs commands in its own sandbox, which needs Linux namespaces. Container security can block them, and this hasn't been tested on Home Assistant. If Codex's commands fail in Auto, use **Full access** for that thread, or a mode where Codex asks first.
 
 The add-on gives both agents guidance about working safely on Home Assistant (checking the configuration, preferring reloads, not touching `.storage`). It installs that guidance in their global instruction locations in the add-on's data, never in `/config`. Your own `/config/CLAUDE.md` and `/config/AGENTS.md` are left alone and load as project instructions.
+
+## Git
+
+At every start the add-on makes git usable in `/config`, as Home Assistant's version-control add-ons do. It marks `/config` as a safe directory, so git also works on a repository whose files have another owner. If no git identity is set, it sets one ("Outpost", `outpost@local`). An identity you or an agent set is never overwritten, and it persists in the add-on's data.
+
+Agents are told to check whether `/config` is a repository, to leave it alone if it isn't unless you ask, and, if it is, not to commit, rewrite history, change remotes or clean up unless you ask, since a version-control add-on may own it.
+
+T3 Code itself does write into a `/config` repository. Each turn records a checkpoint, used for diffs and undo, as a commit under `refs/t3/…`, authored by "T3 Code". It also adds some index files inside `.git`. It doesn't touch branches, `HEAD`, the working tree, the index or the stash, so a version-control add-on that commits branches doesn't record them. A tool that copies every ref (`git push --mirror`, for example) would copy them too.
 
 ## Names
 
@@ -114,7 +122,9 @@ Everything persists in the add-on's private storage, `/data`, and survives resta
 
 Add-on backups include all of this: your T3 Code history, provider sign-ins, and the Claude token. Protect backups with encryption. A backup restores only into this same add-on.
 
-The add-on is stopped while it is backed up, because T3 Code and Codex keep live databases there that a running copy could catch half-written. Home Assistant starts it again afterwards. While it is stopped, agents stop: a turn that is running during a backup, including the nightly automatic one, is interrupted.
+The add-on is stopped while it is backed up, because T3 Code and Codex keep live databases there that a running copy could catch half-written. Home Assistant starts it again afterwards. While it is stopped, agents stop. A turn that was running during a backup, including the nightly automatic one, isn't lost: when the add-on starts again, T3 Code resumes it by itself and shows that it restarted and resumed the turn. On a Raspberry Pi 5, a Claude Code thread that restarted the add-on from inside was resumed about 12 seconds after shutdown.
+
+The same applies after any restart, including a reboot of the Home Assistant machine: an interrupted turn carries on changing your live configuration with nobody watching. If that matters, stop a thread before restarting, or keep threads in a mode that asks before acting.
 
 Agents work in `/config`, which belongs to Home Assistant's own backups. Anything else in the container, such as packages an agent installs with `apt-get`, is lost on restart.
 
