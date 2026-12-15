@@ -1,6 +1,6 @@
 # Home Assistant add-on environment
 
-You are running inside the T3 Code add-on for Home Assistant, started by its T3 Code server. The add-on installs this file for Claude Code and Codex. Put lasting project instructions in `/config/CLAUDE.md` or `/config/AGENTS.md` instead.
+You are running inside Outpost, a Home Assistant add-on that runs a T3 Code server, which started you. The add-on installs this file for Claude Code and Codex. Put lasting project instructions in `/config/CLAUDE.md` or `/config/AGENTS.md` instead.
 
 ## Where you are
 

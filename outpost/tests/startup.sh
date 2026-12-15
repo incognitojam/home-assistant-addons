@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Startup test for the T3 Code add-on image, run on the host with Docker:
-#   IMAGE=local/t3-code:test t3-code/tests/startup.sh
+# Startup test for the Outpost image, run on the host with Docker:
+#   IMAGE=local/outpost:test outpost/tests/startup.sh
 #
 # Needs no Supervisor, credentials or T3 account. It checks that the server
 # becomes ready from an empty /data, keeps its identity and /config project
@@ -11,7 +11,7 @@ set -euo pipefail
 
 : "${IMAGE:?Set IMAGE to the image to test}"
 
-run_id="t3-code-test-$$"
+run_id="outpost-test-$$"
 volume="${run_id}-data"
 config_volume="${run_id}-config"
 containers=()

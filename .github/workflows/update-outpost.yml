@@ -1,4 +1,4 @@
-name: Update T3 Code
+name: Update Outpost's T3 Code pin
 
 on:
   schedule:
@@ -14,11 +14,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: update-t3-code
+  group: update-outpost
   cancel-in-progress: false
 
 env:
-  BRANCH: automation/update-t3-code
+  BRANCH: automation/update-outpost
   GH_REPO: ${{ github.repository }}
 
 # Uses the same GitHub App as the Codex update, because GITHUB_TOKEN's pull
@@ -54,7 +54,7 @@ jobs:
         env:
           T3_RELEASE_OVERRIDE: ${{ inputs.t3_release }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
-        run: .github/scripts/update-t3-code.sh
+        run: .github/scripts/update-outpost.sh
 
       - name: Open or update pull request
         if: steps.update.outputs.changed == 'true'
@@ -67,7 +67,7 @@ jobs:
           PREVIOUS_ADDON_VERSION: ${{ steps.update.outputs.previous_addon_version }}
           REQUESTED_RELEASE: ${{ inputs.t3_release }}
         run: |
-          title="t3-code: update T3 Code to ${T3_RELEASE} (${ADDON_VERSION})"
+          title="outpost: update T3 Code to ${T3_RELEASE} (${ADDON_VERSION})"
           number="$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[0].number // empty')"
 
           # Closing a pull request for a T3 Code release without merging it
@@ -88,8 +88,8 @@ jobs:
           # version), rebuild the branch from main.
           if [[ -n "${number}" ]] \
               && git fetch --depth=1 origin "${BRANCH}" \
-              && git show FETCH_HEAD:t3-code/Dockerfile | grep -qx "ARG T3_VERSION=${T3_RELEASE}" \
-              && git show FETCH_HEAD:t3-code/config.yaml | grep -qx "version: \"${ADDON_VERSION}\""; then
+              && git show FETCH_HEAD:outpost/Dockerfile | grep -qx "ARG T3_VERSION=${T3_RELEASE}" \
+              && git show FETCH_HEAD:outpost/config.yaml | grep -qx "version: \"${ADDON_VERSION}\""; then
             echo "#${number} already pins T3 Code ${T3_RELEASE} as add-on ${ADDON_VERSION}."
             exit 0
           fi
@@ -101,7 +101,7 @@ jobs:
           git push --force origin "${BRANCH}"
 
           body="$(printf '%s\n' \
-            "Updates the T3 Code server that t3-code runs and releases the add-on." \
+            "Updates the T3 Code server that Outpost runs and releases the add-on." \
             "" \
             "- T3 Code: \`${PREVIOUS_T3_RELEASE}\` → \`${T3_RELEASE}\` ([release notes](https://github.com/pingdotgg/t3code/releases/tag/v${T3_RELEASE}))" \
             "- Add-on: \`${PREVIOUS_ADDON_VERSION}\` → \`${ADDON_VERSION}\`" \

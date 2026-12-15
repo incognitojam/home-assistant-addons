@@ -1,9 +1,9 @@
 ---
-name: "T3 Code (unofficial)"
-description: "Unofficial: runs a T3 Code server so Claude Code and Codex can work on your Home Assistant configuration"
+name: "Outpost for T3 Code"
+description: "Runs a T3 Code server so Claude Code and Codex can work on your Home Assistant configuration. Unofficial: not affiliated with, endorsed by or maintained by T3 Tools, Inc."
 version: "0.1.0"
-image: "ghcr.io/incognitojam/{arch}-t3-code"
-slug: "t3_code"
+image: "ghcr.io/incognitojam/{arch}-outpost"
+slug: "outpost"
 init: false
 
 arch:

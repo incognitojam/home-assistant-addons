@@ -30,10 +30,10 @@ jobs:
     outputs:
       validate_claude: ${{ steps.changes.outputs.validate_claude }}
       validate_codex: ${{ steps.changes.outputs.validate_codex }}
-      validate_t3: ${{ steps.changes.outputs.validate_t3 }}
+      validate_outpost: ${{ steps.changes.outputs.validate_outpost }}
       claude_targets: ${{ steps.check.outputs.claude_targets || '[]' }}
       codex_targets: ${{ steps.check.outputs.codex_targets || '[]' }}
-      t3_targets: ${{ steps.check.outputs.t3_targets || '[]' }}
+      outpost_targets: ${{ steps.check.outputs.outpost_targets || '[]' }}
       keys: ${{ steps.check.outputs.keys || '[]' }}
     steps:
       - name: Checkout
@@ -55,7 +55,7 @@ jobs:
             files="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" \
               --jq '.[] | .filename, (.previous_filename // empty)')"
             echo "${files}"
-            for addon in claude-terminal codex-terminal t3-code; do
+            for addon in claude-terminal codex-terminal outpost; do
               if ! grep -v "^${addon}/" <<< "${files}" > /dev/null; then
                 only="${addon}"
               fi
@@ -67,7 +67,7 @@ jobs:
           {
             echo "validate_claude=$(validate claude-terminal)"
             echo "validate_codex=$(validate codex-terminal)"
-            echo "validate_t3=$(validate t3-code)"
+            echo "validate_outpost=$(validate outpost)"
           } >> "${GITHUB_OUTPUT}"
 
       # Each version is published once: an existing tag is a release and is
@@ -78,7 +78,7 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           targets='[]'
-          for addon in claude-terminal codex-terminal t3-code; do
+          for addon in claude-terminal codex-terminal outpost; do
             version="$(awk -F': *' '/^version:/ { gsub(/"/, "", $2); print $2; exit }' "${addon}/config.yaml")"
             for arch in amd64 aarch64; do
               repository="${IMAGE_OWNER}/${arch}-${addon}"
@@ -93,7 +93,7 @@ jobs:
           {
             echo "claude_targets=$(jq -c '[.[] | select(.addon == "claude-terminal")]' <<< "${targets}")"
             echo "codex_targets=$(jq -c '[.[] | select(.addon == "codex-terminal")]' <<< "${targets}")"
-            echo "t3_targets=$(jq -c '[.[] | select(.addon == "t3-code")]' <<< "${targets}")"
+            echo "outpost_targets=$(jq -c '[.[] | select(.addon == "outpost")]' <<< "${targets}")"
             echo "keys=$(jq -c 'map("\(.addon)/\(.arch)")' <<< "${targets}")"
           } >> "${GITHUB_OUTPUT}"
 
@@ -115,13 +115,13 @@ jobs:
       addon: codex-terminal
       keys: ${{ needs.check.outputs.keys || '[]' }}
 
-  t3:
-    name: Validate t3-code
+  outpost:
+    name: Validate outpost
     needs: check
-    if: needs.check.outputs.validate_t3 == 'true'
+    if: needs.check.outputs.validate_outpost == 'true'
     uses: ./.github/workflows/validate-addon.yml
     with:
-      addon: t3-code
+      addon: outpost
       keys: ${{ needs.check.outputs.keys || '[]' }}
 
   publish_claude:
@@ -156,25 +156,25 @@ jobs:
     with:
       targets: ${{ needs.check.outputs.codex_targets || '[]' }}
 
-  publish_t3:
-    name: Publish t3-code
-    needs: [check, t3]
+  publish_outpost:
+    name: Publish outpost
+    needs: [check, outpost]
     # A sibling failure is independent; a canceled run or incomplete own checks
     # must never publish. Check the list before calling a dynamic matrix.
     if: >-
       !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
-      needs.check.result == 'success' && needs.t3.result == 'success' &&
-      needs.check.outputs.t3_targets != '' && needs.check.outputs.t3_targets != '[]'
+      needs.check.result == 'success' && needs.outpost.result == 'success' &&
+      needs.check.outputs.outpost_targets != '' && needs.check.outputs.outpost_targets != '[]'
     permissions:
       contents: read
       packages: write
     uses: ./.github/workflows/publish-addon.yml
     with:
-      targets: ${{ needs.check.outputs.t3_targets || '[]' }}
+      targets: ${{ needs.check.outputs.outpost_targets || '[]' }}
 
   ci:
     name: CI
-    needs: [check, claude, codex, t3]
+    needs: [check, claude, codex, outpost]
     if: always()
     runs-on: ubuntu-slim
     timeout-minutes: 2
@@ -188,5 +188,5 @@ jobs:
               .[$job].result == "success"
               or (.[$job].result == "skipped" and .check.outputs[$wanted] == "false");
             .check.result == "success" and passed("claude"; "validate_claude") and passed("codex"; "validate_codex")
-              and passed("t3"; "validate_t3")
+              and passed("outpost"; "validate_outpost")
           '

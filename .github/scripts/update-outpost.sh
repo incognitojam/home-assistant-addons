@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Pins t3-code to a newer T3 Code release, with the Linux archive checksums
+# Pins Outpost to a newer T3 Code release, with the Linux archive checksums
 # from that release's SHA256SUMS, and bumps the add-on patch version.
 # Uses T3_RELEASE_OVERRIDE if set, otherwise the latest stable GitHub release.
 set -euo pipefail
 
-addon_dir="${ADDON_DIR:-t3-code}"
+addon_dir="${ADDON_DIR:-outpost}"
 dockerfile="${addon_dir}/Dockerfile"
 config="${addon_dir}/config.yaml"
 changelog="${addon_dir}/CHANGELOG.md"

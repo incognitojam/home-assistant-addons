@@ -23,9 +23,9 @@
     },
     {
       "matchFileNames": [
-        "t3-code/**"
+        "outpost/**"
       ],
-      "semanticCommitType": "t3-code"
+      "semanticCommitType": "outpost"
     }
   ]
 }

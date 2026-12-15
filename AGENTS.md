@@ -4,7 +4,7 @@ This repository is a Home Assistant add-on repository (`repository.yaml`) with t
 
 - `claude-terminal/` runs Anthropic's Claude Code, installed with the native installer.
 - `codex-terminal/` runs OpenAI's Codex CLI, installed from npm.
-- `t3-code/` runs a pinned T3 Code server (port 3773, no ingress) with `/config` as its project. Claude Code and Codex are installed into `/data` from the T3 Code app, not bundled. It is unofficial; T3 Tools, Inc. owns the T3 Code name and logos (see the trademark policy in `pingdotgg/t3code`), so it ships no T3 icon or logo.
+- `outpost/` is **Outpost for T3 Code**: it runs a pinned T3 Code server (port 3773, no ingress) with `/config` as its project. Claude Code and Codex are installed into `/data` from the T3 Code app, not bundled. It is unofficial. T3 Tools, Inc. owns the T3 Code name and logos, and its trademark policy (`TRADEMARK.md` in `pingdotgg/t3code`) asks for own branding with factual references only. So everything that is ours (slug, image and package names, workflow, job and branch names) is named Outpost, "T3 Code" appears only where it factually describes the server it runs, and the add-on ships no T3 logo or icon. Keep the unofficial notice in the manifest description and at the top of DOCS.md and both READMEs.
 
 ## Layout
 
@@ -22,9 +22,9 @@ Every add-on has `config.yaml` (Supervisor manifest, options and defaults), `Doc
   - `reset-codex-version.sh` removes a user-installed Codex override.
   - `tests/` contains the daemon, approval-default and version-selection checks that CI runs.
   - It has no options.
-- `t3-code/`
+- `outpost/`
   - The `Dockerfile` pins its Debian base image (`base-debian`, because T3 Code is glibc-linked), `T3_VERSION` and the per-architecture archive checksums `T3_SHA256_ARM64` and `T3_SHA256_X64` from the release's `SHA256SUMS`. The add-on version lives only in `config.yaml`.
-  - `t3-wrapper.sh` becomes `/usr/local/bin/t3`, which points `t3` at `/data/t3` and refuses `update`, `install`, `uninstall` and `service`.
+  - `t3-wrapper.sh` becomes `/usr/local/bin/t3`, which points `t3` at `/data/t3` and refuses `update`, `install`, `uninstall`, `service` and `up`, also after global flags.
   - `home-assistant-context.md` is installed as Claude's rules file and Codex's global `AGENTS.md` under `/data/home`, never in `/config`.
   - `tests/startup.sh` is the startup test CI runs on the host against the built image.
   - The options are `t3_connect_email`, `lan_access` and `claude_code_oauth_token`; `translations/en.yaml` holds their names and descriptions.
@@ -48,13 +48,13 @@ docker run -d --name codex-dev -p 127.0.0.1:7682:7681 -e INGRESS_ONLY=false \
   -v "$PWD/config/codex-data:/data" -v "$PWD/config/ha:/config" local/codex-terminal:test
 ```
 
-For t3-code:
+For outpost:
 
 ```bash
-docker build -t local/t3-code:test ./t3-code   # ignores BUILD_FROM
-docker run -d --name t3-dev -p 127.0.0.1:3773:3773 -e LAN_ACCESS=true \
-  -v "$PWD/config/t3-data:/data" -v "$PWD/config/ha:/config" local/t3-code:test
-IMAGE=local/t3-code:test t3-code/tests/startup.sh   # what CI runs
+docker build -t local/outpost:test ./outpost   # ignores BUILD_FROM
+docker run -d --name outpost-dev -p 127.0.0.1:3773:3773 -e LAN_ACCESS=true \
+  -v "$PWD/config/outpost-data:/data" -v "$PWD/config/ha:/config" local/outpost:test
+IMAGE=local/outpost:test outpost/tests/startup.sh   # what CI runs
 ```
 
 `LAN_ACCESS=true` makes T3 Code listen beyond the container's loopback; the log then shows a pairing code. `T3_CONNECT_EMAIL`, `CLAUDE_CODE_OAUTH_TOKEN`, `LAN_HOST_ADDRESS`/`LAN_HOST_PORT`, and `HA_LOCATION_NAME`/`HA_HOSTNAME` override options and Supervisor lookups for local runs. Use a throwaway `--base-dir` (or a container) for any `t3` experiment, never your own T3 Code data.
@@ -86,12 +86,12 @@ On failure, `claude-terminal/tests/test-results/` holds the terminal buffer, con
 `.github/workflows/build.yml` runs on pull requests, on pushes to `main` and on manual dispatch.
 
 - `check` looks up whether `ghcr.io/incognitojam/{arch}-<add-on>:<version>` exists for the version in each `config.yaml`, using `.github/scripts/ghcr-tag-state.sh`, and returns separate missing-tag lists for each add-on.
-- `claude`, `codex` and `t3` each call `validate-addon.yml`. A pull request whose files are all under one add-on's directory validates only that add-on; every other run validates all three. Its `build` matrix builds and tests both amd64 and aarch64 natively, and its `hadolint` job lints that add-on's Dockerfile with hadolint v2.15.1. Codex tests run inside the image; Claude e2e tests include a separate `@network` step and failure artifacts; the t3-code startup test runs on the runner and starts several containers from the image. An explicit validation gate requires both architectures and lint to succeed and rejects failed, skipped or canceled jobs.
-- `publish_claude`, `publish_codex` and `publish_t3` each call `publish-addon.yml` only on `main`, after `check` and their own add-on validation succeed and there are missing tags. One add-on's failure or canceled validation does not block the other's release. Canceling the whole workflow prevents new publish jobs; main runs are not automatically canceled by newer runs, and build matrices disable fail-fast cancellation.
+- `claude`, `codex` and `outpost` each call `validate-addon.yml`. A pull request whose files are all under one add-on's directory validates only that add-on; every other run validates all three. Its `build` matrix builds and tests both amd64 and aarch64 natively, and its `hadolint` job lints that add-on's Dockerfile with hadolint v2.15.1. Codex tests run inside the image; Claude e2e tests include a separate `@network` step and failure artifacts; the outpost startup test runs on the runner and starts several containers from the image. An explicit validation gate requires both architectures and lint to succeed and rejects failed, skipped or canceled jobs.
+- `publish_claude`, `publish_codex` and `publish_outpost` each call `publish-addon.yml` only on `main`, after `check` and their own add-on validation succeed and there are missing tags. One add-on's failure or canceled validation does not block the other's release. Canceling the whole workflow prevents new publish jobs; main runs are not automatically canceled by newer runs, and build matrices disable fail-fast cancellation.
 - Publishing loads the exact tested image artifact and never rebuilds it. Each image has a publish concurrency group, and the registry is checked again before pushing so existing version tags are never overwritten. Only publish jobs receive `packages: write`; pull requests cannot publish.
 - `CI` runs on `ubuntu-slim` and remains the required check. It requires `check` and each add-on validation to succeed, allowing only a validation that `check` deliberately skipped, even when one add-on can publish independently on `main`. It does not wait for publishing.
 
-`.github/workflows/update-t3-code.yml` runs daily and on manual dispatch, with an optional `t3_release` input. When T3 Code's latest stable GitHub release is newer than `T3_VERSION`, `.github/scripts/update-t3-code.sh` bumps the pin and both checksums (from the release's `SHA256SUMS`), the add-on patch version and the changelog, then opens or updates a PR from `automation/update-t3-code` with the same GitHub App token. It does not enable auto-merge: a person checks T3 Code's release notes and merges after CI.
+`.github/workflows/update-outpost.yml` runs daily and on manual dispatch, with an optional `t3_release` input. When T3 Code's latest stable GitHub release is newer than `T3_VERSION`, `.github/scripts/update-outpost.sh` bumps the pin and both checksums (from the release's `SHA256SUMS`), the add-on patch version and the changelog, then opens or updates a PR from `automation/update-outpost` with the same GitHub App token. It does not enable auto-merge: a person checks T3 Code's release notes and merges after CI.
 
 `.github/workflows/update-codex-terminal.yml` runs daily and on manual dispatch, with an optional `codex_release` input. When npm's latest `@openai/codex` is newer than `CODEX_RELEASE`, `.github/scripts/update-codex-terminal.sh` bumps the pin, the add-on patch version and the changelog. The workflow then force-pushes `automation/update-codex-cli`, opens or updates its PR and enables auto-merge. It uses a GitHub App token (the `CODEX_UPDATE_APP_CLIENT_ID` and `CODEX_UPDATE_APP_PRIVATE_KEY` secrets; the App needs read and write on Actions, Contents and Pull requests) because a PR opened with `GITHUB_TOKEN` has its `pull_request` run held for approval, a dispatched run's `CI` doesn't satisfy the required check, and a merge made with `GITHUB_TOKEN` doesn't start Build on `main`. If CI fails, the PR stays open and later daily runs retry the failed jobs. Auto-merge finishes the PR if a retry passes, and that merge publishes the release.
 
@@ -112,8 +112,8 @@ On failure, `claude-terminal/tests/test-results/` holds the terminal buffer, con
 - On Alpine (musl), Claude Code needs `USE_BUILTIN_RIPGREP=0` and the system `ripgrep` package.
 - Don't install a `$BROWSER` or `xdg-open` shim in claude-terminal. If Claude finds a browser opener, it uses its localhost OAuth callback, which the user's remote browser can't reach. Without one, it shows a login URL and asks the user to paste back the code.
 - codex-terminal uses a Codex the user installed into `/data/npm` (`npm install -g`) only if it passes `codex --version` and is newer than the bundled `/usr/local/bin/codex`. Otherwise it uses the bundled one. `codex-defaults.toml` turns off Codex's startup update prompt, because "Update now" installs into `/data/npm`.
-- t3-code: T3 Code listens on 127.0.0.1 unless `lan_access` is on, so the published 3773 port answers nothing by default; T3 Connect's tunnel (cloudflared, downloaded into `/data/t3/tools`) reaches it from inside the container. T3 Code stores only settings that differ from its defaults in `/data/t3/userdata/settings.json`; the add-on seeds `defaultRuntimeMode = "auto"` once (marker `/data/t3-code-runtime-mode-set`). `IS_SANDBOX=1` is needed for Claude's full-access mode as root.
-- t3-code: the add-on reads its options from `/data/options.json` (not `bashio::config`, which caches them in `/tmp`). `/data/t3-code-connect.json` holds hashes of the email the pending request was made for and of the one the machine linked with; T3 only exposes a masked address. `/data/t3-code-names.json` holds the names, project id and icon flag the add-on last set; the legacy trial names count as the add-on's only before that file exists. Names go to `t3` after `--`, since names can start with `-`. `backup: cold` because T3's and Codex's SQLite databases run in WAL mode.
-- t3-code: T3 Connect's approval screen shows `os.hostname()`, the container hostname, not the environment name. `t3 environment link` refuses plain HTTP except to loopback and `*.ts.net`. The web client uses root-absolute asset paths, so ingress can't serve it.
+- outpost: T3 Code listens on 127.0.0.1 unless `lan_access` is on, so the published 3773 port answers nothing by default; T3 Connect's tunnel (cloudflared, downloaded into `/data/t3/tools`) reaches it from inside the container. T3 Code stores only settings that differ from its defaults in `/data/t3/userdata/settings.json`; the add-on seeds `defaultRuntimeMode = "auto"` once (marker `/data/t3-code-runtime-mode-set`). `IS_SANDBOX=1` is needed for Claude's full-access mode as root.
+- outpost: the add-on reads its options from `/data/options.json` (not `bashio::config`, which caches them in `/tmp`). `/data/t3-code-connect.json` holds hashes of the email the pending request was made for and of the one the machine linked with; T3 only exposes a masked address. `/data/t3-code-names.json` holds the names, project id and icon flag the add-on last set; the legacy trial names count as the add-on's only before that file exists. These `/data` file names keep the trial's `t3-code-` prefix: they are private to the add-on, and renaming them would reset the trial's state when fixes are copied there. Names go to `t3` after `--`, since names can start with `-`. `backup: cold` because T3's and Codex's SQLite databases run in WAL mode.
+- outpost: T3 Connect's approval screen shows `os.hostname()`, the container hostname, not the environment name. `t3 environment link` refuses plain HTTP except to loopback and `*.ts.net`. The web client uses root-absolute asset paths, so ingress can't serve it.
 - Changing an option's schema: Supervisor keeps saved values across rebuilds only while they still validate. Don't rename options or narrow their types.
 - Each ttyd connection attaches to the shared tmux session through `scripts/attach-session.sh` and `/opt/tmux.conf`; tests kill the tmux server between tests.

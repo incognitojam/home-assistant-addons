@@ -45,7 +45,7 @@ get_addon_option() {
 # Connect key, the Claude and Codex installs T3 sets up, and their sign-ins)
 # lives under /data, which survives restarts and updates.
 init_environment() {
-    bashio::log.info "Initializing T3 Code environment in /data..."
+    bashio::log.info "Initializing Outpost in /data..."
 
     if ! mkdir -p \
         /data/home/.local/bin \

@@ -1,8 +1,8 @@
-# T3 Code (unofficial)
+# Outpost for T3 Code
 
-This add-on runs a [T3 Code](https://github.com/pingdotgg/t3code) server on your Home Assistant machine. From the T3 Code app on your computer or phone, you can then run Claude Code or Codex agents that work directly on your Home Assistant configuration in `/config`, check it, and reload or restart Home Assistant.
+> **Unofficial.** Outpost is not affiliated with, endorsed by or maintained by T3 Tools, Inc., which owns the T3 Code and T3 Connect names. It runs the official T3 Code release, unmodified, downloaded from [T3 Code's GitHub releases](https://github.com/pingdotgg/t3code/releases) and checked against their published checksums.
 
-This add-on is unofficial. It is not affiliated with, endorsed by or maintained by T3 Tools, Inc., which owns the T3 Code name. It runs the official T3 Code release, unmodified, downloaded from T3 Code's GitHub releases and checked against their published checksums.
+Outpost is a Home Assistant add-on that runs a [T3 Code](https://github.com/pingdotgg/t3code) server on your Home Assistant machine. From the T3 Code app on your computer or phone, you can then run Claude Code or Codex agents that work directly on your Home Assistant configuration in `/config`, check it, and reload or restart Home Assistant.
 
 ## Before you start
 
@@ -15,11 +15,11 @@ This add-on is unofficial. It is not affiliated with, endorsed by or maintained 
 ## Install
 
 1. Add this repository to Home Assistant: **Settings → Apps → App Store → ⋮ → Repositories**, and add `https://github.com/incognitojam/home-assistant-addons`.
-2. Find **T3 Code (unofficial)** in the store and install it.
+2. Find **Outpost for T3 Code** in the store and install it.
 3. Choose how you will reach it (next section), fill in the **Configuration** tab, and start the add-on.
 4. Open the **Log** tab. Every start ends with lines that say how to connect.
 
-## Reaching the add-on
+## Reaching Outpost
 
 T3 Code doesn't work as a sidebar panel in Home Assistant, because its web app can't run under Home Assistant's ingress path. You connect to it from a T3 Code app on another device in one of two ways.
 
@@ -29,7 +29,7 @@ T3 Connect links the add-on to your free T3 account through T3's relay. The add-
 
 1. In **Configuration**, set **T3 Connect account email** to the verified email address of your T3 account and save. Check it carefully: whoever owns that address can approve the request and then control the add-on.
 2. Start (or restart) the add-on. The log shows a line like `T3 Connect: … approve only if it shows code ABCD-1234`.
-3. On a device signed in to that account, open the account menu, then **T3 Connect**, check that the code matches, and approve. You have 7 days. The approval screen names the machine after the add-on's container hostname (something like `1a2b3c4d-t3-code`, also printed in the log), not your Home Assistant name, because T3 Code takes that name from the operating system.
+3. On a device signed in to that account, open the account menu, then **T3 Connect**, check that the code matches, and approve. You have 7 days. The approval screen names the machine after the add-on's container hostname (something like `1a2b3c4d-outpost`, also printed in the log), not your Home Assistant name, because T3 Code takes that name from the operating system.
 4. The add-on links itself and appears in your T3 Code apps under your Home Assistant instance's name. From then on the log shows `T3 Connect: linked`.
 
 The add-on never receives your T3 account's sign-in. It uses one of your account's T3 Connect host machines: free accounts can link three, and paid T3 Chat plans more. To make new devices need your approval, turn on **Require approval for new devices** in **Settings → Sharing & access** for this environment in a T3 Code app.
@@ -116,7 +116,7 @@ New add-on versions bring new T3 Code versions after they have been tested. Runn
 
 ## Limits
 
-- No sidebar panel (see [Reaching the add-on](#reaching-the-add-on)).
+- No sidebar panel (see [Reaching Outpost](#reaching-outpost)).
 - T3 Code's headless browser (agent browser tabs and HTML renders) isn't set up. It needs extra system libraries and refuses to run as root with its sandbox on.
 - T3 Code logs `Agent scopes are off: XDG_RUNTIME_DIR is not set`. There is no systemd in the container, so T3 Code can't put each agent in its own systemd scope for resource tracking.
 - Moving a thread to another machine needs a Git repository with at least one commit. `/config` usually isn't one.

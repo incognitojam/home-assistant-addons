@@ -124,12 +124,12 @@ jobs:
 
       # Runs several containers from the built image: fresh start, container
       # replacement, LAN access off and on, and the Claude token option.
-      - name: Test T3 Code server startup
-        if: inputs.addon == 't3-code'
+      - name: Test Outpost startup
+        if: inputs.addon == 'outpost'
         timeout-minutes: 6
         env:
-          IMAGE: local/t3-code:${{ matrix.arch }}
-        run: t3-code/tests/startup.sh
+          IMAGE: local/outpost:${{ matrix.arch }}
+        run: outpost/tests/startup.sh
 
       - name: Test Claude native launcher bootstrap
         if: inputs.addon == 'claude-terminal'
