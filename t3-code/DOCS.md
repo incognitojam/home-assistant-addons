@@ -7,7 +7,8 @@ It is a trial. It is built on your machine from source, has no published image a
 ## What it does
 
 - Runs T3 Code with `/config` as its project. The project is created on first start, and again if you remove it.
-- Names things after your Home Assistant instance (**Settings → System → General → Name**). The environment is called `<name> (Home Assistant)` and the `/config` project `<name> (Home Assistant config)`. If Home Assistant hasn't started yet, the add-on waits up to 5 minutes for it without delaying T3 Code. If the name still can't be read, it uses the host's name (unless that is the default `homeassistant`), else plain `Home Assistant` and `Home Assistant config`. When you rename the instance, the add-on renames both on its next start, unless you have renamed them in T3 Code yourself; your own names are never overwritten.
+- Names the environment and the `/config` project after your Home Assistant instance (**Settings → System → General → Name**), and gives the project a house icon. If Home Assistant hasn't started yet, the add-on waits up to 5 minutes for it without delaying T3 Code. If the instance has the default name `Home`, or its name can't be read, the add-on uses the host's name (unless that is the default `homeassistant`), else `Home Assistant`. When you rename the instance, the add-on renames both on its next start, unless you have renamed them in T3 Code yourself. Names and an icon you choose in T3 Code are never overwritten, and the icon is set only once.
+- New threads start in T3 Code's **Auto** mode, not its usual default of **Full access**. See [Access mode](#access-mode).
 - Keeps everything under the add-on's private `/data`: T3 Code's database, pairings and T3 Connect key (`/data/t3`), the home directory (`/data/home`), and the Claude Code and Codex installations and sign-ins T3 Code sets up there. Restarts and add-on updates keep them.
 - Includes the Home Assistant `ha` CLI with the `manager` role, so agents can check the configuration (`ha core check`) and restart Home Assistant, as in the Claude Code and Codex add-ons.
 - Publishes no port and has no sidebar panel.
@@ -21,7 +22,7 @@ T3 Connect reaches the add-on through T3's relay. The add-on opens an outbound c
 1. In the add-on's **Configuration**, set **T3 Connect account email** to the verified email address of your T3 account, and save. If it isn't an email address, the log shows an error and T3 Connect stays off. Check it carefully: whoever owns that address can approve the request and control the add-on.
 2. Start (or restart) the add-on and open **Log**. It shows a line like `T3 Connect: … approve only if it shows code ABCD-1234`.
 3. On a device signed in to that T3 account, open the account menu, then **T3 Connect**, check that the code matches, and approve. You have 7 days. The approval screen names the machine after the add-on's container hostname (something like `1a2b3c4d-t3-code`, also shown in the log), not your instance name. T3 Code takes that name from the operating system, and an add-on can't change its hostname.
-4. The running add-on then links itself and appears as `<name> (Home Assistant)` in your T3 Code apps. The log shows `T3 Connect: linked` from the next start on.
+4. The running add-on then links itself and appears under your instance's name in your T3 Code apps. The log shows `T3 Connect: linked` from the next start on.
 
 The add-on never receives your T3 account's sign-in. Any device signed in to the account can connect. To require approval for new devices, turn on **Require approval for new devices** in **Settings → Sharing & access** for this environment.
 
@@ -66,12 +67,38 @@ Devices that reach the add-on through T3 Connect need no pairing code. You need 
 
 The image includes no agents. Set them up from a connected T3 Code app, in **Settings → Providers** with this add-on's environment selected:
 
-- **Claude Code**: **Set up** installs Claude Code with Anthropic's installer into `/data/home/.local`, then starts Claude's sign-in. Open the claude.ai link on your device, sign in, and paste the code it shows back into T3 Code. Claude Code updates itself in place.
+- **Claude Code**: **Set up** installs Claude Code with Anthropic's installer into `/data/home/.local`, then starts Claude's sign-in. Open the claude.ai link on your device, sign in, and paste the code it shows back into T3 Code. Claude Code updates itself in place. Or use a [long-lived token](#long-lived-claude-token) instead of signing in.
 - **Codex**: **Sign in to Codex** installs the Codex CLI, then shows a device code. Open the link, enter the code and sign in with ChatGPT. The first time, turn on device code sign-in in your ChatGPT security settings. You can pick **API key** instead.
+- **Antigravity** and T3 Code's local device support need Node.js, which the image includes (Debian's Node.js 20).
 
-To use a long-lived Claude token from `claude setup-token` instead of signing in, add `CLAUDE_CODE_OAUTH_TOKEN` (marked sensitive) to the Claude instance's **Environment variables**.
+To sign a provider out, use **Sign out** on its card in **Settings → Providers**. For Claude Code this runs `claude auth logout` in the add-on, which deletes the saved sign-in from `/data/home/.claude`.
 
-The add-on runs as root, like the other add-ons. It sets `IS_SANDBOX=1` so Claude Code accepts T3 Code's **Full access** mode as root. The add-on container is the boundary in that mode.
+## Long-lived Claude token
+
+A normal Claude sign-in also lets Claude use your [claude.ai connectors](https://code.claude.com/docs/en/mcp#use-mcp-servers-from-claude-ai), such as Gmail or Google Drive, and anyone who can use this T3 Code environment can use them through Claude. A token from [`claude setup-token`](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token) uses your subscription without that access: it can't fetch claude.ai connectors, start Remote Control sessions, or use other features that need a claude.ai login, such as `/schedule`. MCP servers you configure in the add-on still work. It needs a Pro, Max, Ultra, Team, or Enterprise plan and lasts one year.
+
+1. Run `claude setup-token` on any computer with Claude Code. Approve access in the browser and copy the token it prints. The token isn't saved anywhere, so copy it now.
+2. Paste it into **Long-lived Claude token** (`claude_code_oauth_token`) in the add-on's **Configuration** tab. Or store it in `/config/secrets.yaml` and enter `!secret claude_code_oauth_token` (the name of your secret) instead. Spaces copied with the token, for example where it wrapped in the terminal, are removed. Save and restart the add-on. The log shows `Claude authentication: long-lived token from claude_code_oauth_token`.
+3. If Claude was signed in before, use **Sign out** on the Claude Code card in **Settings → Providers**. Claude uses the token instead, but the saved sign-in keeps its full access until it is removed, and the add-on log warns at each start while it exists. Don't sign in again while the token is set.
+
+The add-on passes the token to Claude Code through the environment T3 Code runs in; it is never logged or put on a command line. T3 Code shows Claude as signed in. When the token expires, create a new one and replace it. To return to a normal sign-in, clear the option, save, restart, and sign in from **Settings → Providers**.
+
+Where the token is stored:
+
+- **Configuration tab**: the field is masked, but Supervisor stores the value with the add-on's options, and Home Assistant administrators and add-ons with manager or admin Supervisor access can read it.
+- **`!secret`**: Supervisor 2026.09.3 or later stores only the reference; older versions may also store the value itself. The token stays in `/config/secrets.yaml`, which agents in this add-on can read like the rest of `/config`.
+- **Either way**: Supervisor writes the value to `/data/options.json` when the add-on starts, and it is in the environment of T3 Code and of every agent and terminal it starts, so commands such as `env` print it. Add-on backups include `/data/options.json`, and Home Assistant backups include `secrets.yaml`, so protect backups with encryption.
+
+## Access mode
+
+Agents in this add-on work on your **live** Home Assistant configuration: what they change in `/config` takes effect as soon as Home Assistant reloads or restarts, and they can use the `ha` CLI with the Supervisor's `manager` role.
+
+T3 Code normally starts new threads in **Full access**, where agents act without asking. On its first start, this add-on changes that default to **Auto** if you haven't set one. Auto uses each provider's own automatic-approval mode (for Claude Code, its native auto mode), so what runs without asking differs by provider. You can still pick another mode per thread, or change the default in T3 Code's settings, and the add-on never changes it again.
+
+Notes for this add-on, which runs agents as root:
+
+- **Claude Code** works in every mode. For **Full access** the add-on sets `IS_SANDBOX=1`: without it Claude Code refuses that mode as root ("cannot be used with root/sudo privileges").
+- **Codex**'s Auto mode runs commands in Codex's own sandbox, which needs Linux namespaces. In this trial's Docker tests the container's default syscall filter blocked them, so sandboxed commands could not run. On Home Assistant this is untested. If Codex commands fail in Auto, use **Full access** for that thread, or a mode where Codex asks before running commands.
 
 ## Limits
 

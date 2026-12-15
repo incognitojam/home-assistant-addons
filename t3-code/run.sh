@@ -74,9 +74,19 @@ init_environment() {
 # the names it set last time, so a later change of the Home Assistant name
 # follows through only while the owner hasn't renamed them in T3 Code.
 readonly NAMES_STATE=/data/t3-code-names.json
-# Names earlier add-on versions or T3 Code itself gave, also the add-on's own.
-readonly LEGACY_ENVIRONMENT_NAME="Home Assistant"
-readonly LEGACY_PROJECT_TITLE="config"
+# Names earlier trial builds or T3 Code itself gave, which still count as the
+# add-on's own: "Home Assistant" and "<name> (Home Assistant)" for the
+# environment, "config", "Home Assistant config" and "<name> (Home Assistant
+# config)" for the project.
+is_addon_environment_name() {
+    [ "$1" = "Home Assistant" ] || [[ "$1" == *" (Home Assistant)" ]]
+}
+is_addon_project_title() {
+    [ "$1" = "config" ] || [ "$1" = "Home Assistant config" ] \
+        || [ "$1" = "Home Assistant" ] || [[ "$1" == *" (Home Assistant config)" ]]
+}
+# Lucide's plain house outline, as T3 Code's icon picker stores it.
+readonly PROJECT_ICON='{"kind":"lucide","name":"house","color":"gray"}'
 
 # Home Assistant's name for this instance (Settings → System → General), from
 # Core's API through the Supervisor proxy. Core starts after add-ons with
@@ -104,28 +114,44 @@ ha_hostname() {
     echo "$hostname"
 }
 
-# Read the /config project's title through the running server's API with a
-# read-only session that is revoked straight after.
-read_project_title() {
-    local session token session_id title
-    session=$(t3 auth session issue --scope orchestration:read --ttl 2m --label "Add-on naming" --json 2>/dev/null) || return 1
+# Talk to the running server's HTTP API with a short-lived session that is
+# revoked straight after. $1 is the scope, $2 the method, $3 the path and $4
+# an optional JSON body.
+server_api() {
+    local scope="$1" method="$2" path="$3" body="${4:-}"
+    local session token session_id output status=0
+    session=$(t3 auth session issue --scope "$scope" --ttl 2m --label "Add-on naming" --json 2>/dev/null) || return 1
     token=$(jq -r '.token // empty' <<< "$session")
     session_id=$(jq -r '.sessionId // empty' <<< "$session")
-    title=$(curl -fsS -m 10 -H "Authorization: Bearer ${token}" "http://127.0.0.1:${PORT}/api/projects" 2>/dev/null \
-        | jq -er '[.projects[] | select(.workspaceRoot == "/config" and .deletedAt == null)][0].title // empty') || title=""
+    if [ -n "$body" ]; then
+        output=$(curl -fsS -m 10 -X "$method" -H "Authorization: Bearer ${token}" \
+            -H "Content-Type: application/json" --data "$body" \
+            "http://127.0.0.1:${PORT}${path}" 2>/dev/null) || status=1
+    else
+        output=$(curl -fsS -m 10 -X "$method" -H "Authorization: Bearer ${token}" \
+            "http://127.0.0.1:${PORT}${path}" 2>/dev/null) || status=1
+    fi
     if [ -n "$session_id" ]; then
         t3 auth session revoke "$session_id" >/dev/null 2>&1 || true
     fi
-    [ -n "$title" ] || return 1
-    echo "$title"
+    [ "$status" -eq 0 ] || return 1
+    echo "$output"
 }
 
-# Name the environment "<instance> (Home Assistant)" and the project
-# "<instance> (Home Assistant config)", after Home Assistant's instance name, else the
-# host's name, else plain "Home Assistant". Runs in the background once the
+# The /config project as JSON (id, title, projectIcon).
+read_project() {
+    server_api orchestration:read GET /api/projects \
+        | jq -ec '[.projects[] | select(.workspaceRoot == "/config" and .deletedAt == null)][0] // empty
+            | {id, title, projectIcon}'
+}
+
+# Name the environment and the /config project after Home Assistant's
+# instance name, else the host's name, else plain "Home Assistant" (also used
+# when the instance has the default name "Home"). Runs in the background once the
 # server is up, waiting up to 5 minutes for Core after a boot.
 apply_names() {
     local base="" attempt env_name project_title settings current state_env state_project
+    local project="" current_icon payload state_icon title_ours=false
     settings="$T3_HOME/userdata/settings.json"
 
     for attempt in $(seq 1 60); do
@@ -137,23 +163,23 @@ apply_names() {
         [ "$attempt" -eq 1 ] && bashio::log.info "Naming: waiting for Home Assistant Core to read the instance name"
         sleep 5
     done
+    # "Home" is Home Assistant's default name and says nothing.
+    if [ "$base" = "Home" ]; then
+        base=""
+    fi
     if [ -z "$base" ]; then
         base=$(ha_hostname) || base=""
     fi
-    if [ -n "$base" ]; then
-        env_name="${base} (Home Assistant)"
-        project_title="${base} (Home Assistant config)"
-    else
-        env_name="Home Assistant"
-        project_title="Home Assistant config"
-    fi
+    env_name="${base:-Home Assistant}"
+    project_title="$env_name"
 
     state_env=$(jq -r '.environment // empty' "$NAMES_STATE" 2>/dev/null) || state_env=""
     state_project=$(jq -r '.project // empty' "$NAMES_STATE" 2>/dev/null) || state_project=""
+    state_icon=$(jq -r '.icon // false' "$NAMES_STATE" 2>/dev/null) || state_icon=false
+    [ "$state_icon" = "true" ] || state_icon=false
 
     current=$(jq -r '.environmentName // empty' "$settings" 2>/dev/null) || current=""
-    if [ -z "$current" ] || [ "$current" = "$state_env" ] \
-        || { [ -z "$state_env" ] && [ "$current" = "$LEGACY_ENVIRONMENT_NAME" ]; }; then
+    if [ -z "$current" ] || [ "$current" = "$state_env" ] || is_addon_environment_name "$current"; then
         if [ "$current" = "$env_name" ] || t3 environment name "$env_name" >/dev/null 2>&1; then
             state_env="$env_name"
             [ "$current" = "$env_name" ] || bashio::log.info "Naming: environment is now \"${env_name}\""
@@ -171,15 +197,17 @@ apply_names() {
         sleep 1
     done
     for _ in $(seq 1 30); do
-        if current=$(read_project_title); then
+        if project=$(read_project); then
             break
         fi
-        current=""
+        project=""
         sleep 2
     done
+    current=$(jq -r '.title // empty' <<< "$project" 2>/dev/null) || current=""
     if [ -z "$current" ]; then
-        bashio::log.warning "Naming: could not read the /config project's title"
-    elif [ "$current" = "$state_project" ] || [ "$current" = "$LEGACY_PROJECT_TITLE" ]; then
+        bashio::log.warning "Naming: could not read the /config project"
+    elif [ "$current" = "$state_project" ] || is_addon_project_title "$current"; then
+        title_ours=true
         if [ "$current" = "$project_title" ] || t3 project rename /config "$project_title" >/dev/null 2>&1; then
             state_project="$project_title"
             [ "$current" = "$project_title" ] || bashio::log.info "Naming: /config project is now \"${project_title}\""
@@ -190,10 +218,90 @@ apply_names() {
         bashio::log.info "Naming: keeping the /config project title set in T3 Code"
     fi
 
-    if ! jq -n --arg environment "$state_env" --arg project "$state_project" \
-        '{environment: $environment, project: $project}' > "${NAMES_STATE}.tmp" \
+    # Give the project a house icon, once, while its title is still the
+    # add-on's. A project without an icon that the add-on already gave one was
+    # cleared by the owner, so it stays clear.
+    if [ "$title_ours" = "true" ]; then
+        current_icon=$(jq -c '.projectIcon // empty' <<< "$project")
+        if [ -z "$current_icon" ] && [ "$state_icon" != "true" ]; then
+            payload=$(jq -nc --arg projectId "$(jq -r '.id' <<< "$project")" \
+                --arg commandId "$(cat /proc/sys/kernel/random/uuid)" --argjson icon "$PROJECT_ICON" \
+                '{type: "project.update", commandId: $commandId, projectId: $projectId, projectIcon: $icon}')
+            if server_api orchestration:operate POST /api/projects/mutate "$payload" >/dev/null; then
+                state_icon=true
+                bashio::log.info "Naming: /config project icon set to a house"
+            else
+                bashio::log.warning "Naming: could not set the /config project icon"
+            fi
+        elif [ -n "$current_icon" ]; then
+            # An icon is present: the add-on's own or the owner's; either way
+            # never set it again.
+            state_icon=true
+        fi
+    fi
+
+    if ! jq -n --arg environment "$state_env" --arg project "$state_project" --argjson icon "$state_icon" \
+        '{environment: $environment, project: $project, icon: $icon}' > "${NAMES_STATE}.tmp" \
         || ! mv "${NAMES_STATE}.tmp" "$NAMES_STATE"; then
         rm -f "${NAMES_STATE}.tmp"
+    fi
+}
+
+# T3 Code starts new threads in full access unless told otherwise. Here the
+# agents edit the live Home Assistant configuration as root, so default new
+# threads to auto instead, once. T3 Code stores only settings that differ from
+# its defaults, so a missing defaultRuntimeMode means the owner never changed
+# it; any value present is the owner's and is kept. After the first run the
+# add-on never touches it again, so choosing full access later sticks.
+readonly RUNTIME_MODE_MARKER=/data/t3-code-runtime-mode-set
+seed_runtime_mode() {
+    local settings="$T3_HOME/userdata/settings.json" current tmp
+
+    [ -e "$RUNTIME_MODE_MARKER" ] && return 0
+
+    current=$(jq -r '.defaultRuntimeMode // empty' "$settings" 2>/dev/null) || current=""
+    if [ -n "$current" ]; then
+        bashio::log.info "New threads start in ${current}, as set in T3 Code"
+    else
+        mkdir -p "$(dirname "$settings")"
+        [ -s "$settings" ] || echo '{}' > "$settings"
+        if tmp=$(mktemp "${settings}.XXXXXX") \
+            && jq '.defaultRuntimeMode = "auto"' "$settings" > "$tmp" \
+            && chmod 600 "$tmp" && mv "$tmp" "$settings"; then
+            bashio::log.info "New threads start in auto mode (T3 Code's default is full access). Change it in T3 Code's settings"
+        else
+            rm -f "$tmp"
+            bashio::log.warning "Could not set the default access mode for new threads; T3 Code's default, full access, applies"
+            return 0
+        fi
+    fi
+    touch "$RUNTIME_MODE_MARKER"
+}
+
+# Authenticate Claude with a long-lived token from `claude setup-token`, if
+# set. The token is exported into the environment T3 Code runs in, which the
+# Claude Code processes it starts inherit; it is never logged or passed on a
+# command line. Claude ranks CLAUDE_CODE_OAUTH_TOKEN above a saved login.
+configure_oauth_token() {
+    local token credentials
+    token=$(get_addon_option 'claude_code_oauth_token' '' "${CLAUDE_CODE_OAUTH_TOKEN:-}")
+    # Drop whitespace pasted with the token, including where it wrapped.
+    token="${token//[[:space:]]/}"
+
+    if [ -z "$token" ]; then
+        unset CLAUDE_CODE_OAUTH_TOKEN
+        bashio::log.info "Claude authentication: sign in from T3 Code (no long-lived token set)"
+        return 0
+    fi
+
+    export CLAUDE_CODE_OAUTH_TOKEN="$token"
+    bashio::log.info "Claude authentication: long-lived token from claude_code_oauth_token"
+
+    # A saved login is unused while the token is set but keeps its full
+    # access, including claude.ai connectors, until it is removed.
+    credentials="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json"
+    if jq -e '.claudeAiOauth' "$credentials" >/dev/null 2>&1; then
+        bashio::log.warning "A full Claude sign-in is still saved in ${credentials}. Remove it with Sign out on the Claude provider in T3 Code (Settings → Providers)"
     fi
 }
 
@@ -369,6 +477,8 @@ start_server() {
 
 main() {
     init_environment
+    configure_oauth_token
+    seed_runtime_mode
     request_t3_connect
     start_server
 }

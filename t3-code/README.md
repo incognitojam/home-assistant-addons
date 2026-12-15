@@ -9,6 +9,9 @@ This is a trial. It has no published image: Home Assistant builds it from source
 - Reached through T3 Connect with no published port; direct LAN access is opt-in
 - `/config` registered as a T3 Code project
 - T3 Code state, provider installations and sign-ins persist in `/data`
+- New threads default to Auto rather than Full access
+- Optional long-lived Claude token instead of a full Claude sign-in
+- Node.js included for Antigravity
 - Home Assistant `ha` CLI included
 
 See [DOCS.md](DOCS.md) for setup and security notes.

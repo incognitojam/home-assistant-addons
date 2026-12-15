@@ -14,6 +14,8 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # T3 Code is glibc-linked (libstdc++, libm, libc). The rest is for the agents:
 # git and ripgrep for code work, python3 for Home Assistant scripting, and curl
 # and tar for the Claude and Codex installers T3 runs from its Set up button.
+# T3 needs a `node` on PATH for Antigravity and its sign-in, and for local
+# device support; Debian 13 ships Node.js 20, fixed with the pinned base image.
 # hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -24,6 +26,7 @@ RUN apt-get update \
         less \
         libstdc++6 \
         nano \
+        nodejs \
         openssh-client \
         procps \
         python3 \

@@ -14,6 +14,13 @@ configuration:
       Let devices on your network connect directly over plain HTTP, with a
       pairing code as the only lock. Also needs a host port for 3773/tcp under
       Network. Leave off when using T3 Connect.
+  claude_code_oauth_token:
+    name: Long-lived Claude token
+    description: >-
+      Optional token from claude setup-token. Signs Claude Code in without your
+      full claude.ai login, so it has no access to claude.ai connectors or
+      Remote Control. Leave empty to sign in from T3 Code. Accepts a !secret
+      reference.
 network:
   3773/tcp: >-
     T3 Code server, plain HTTP. Only used when LAN access is on.

@@ -3,3 +3,7 @@
 ## 0.0.1
 
 - Trial release: T3 Code 0.1.16 server with `/config` as its project, T3 Connect requests from the add-on options, opt-in LAN access, and a single-use pairing code in the log on each start (with a ready-made LAN link when LAN access is on).
+- Names the T3 Code environment and the `/config` project after the Home Assistant instance, with a house icon on the project; names and icons changed in T3 Code are kept.
+- New threads default to Auto instead of Full access.
+- Optional long-lived Claude token (`claude_code_oauth_token`) instead of a full Claude sign-in.
+- Node.js included, for Antigravity and T3 Code's local device support.
