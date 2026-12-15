@@ -32,10 +32,10 @@ Turning on **LAN access** and giving `3773/tcp` a host port under **Network** le
 
 This exposes the whole T3 Code server over plain HTTP: whoever can reach the port and has a valid pairing code can run agents with write access to your configuration and the Supervisor API. Traffic, including the pairing code and session credentials, is unencrypted, so anyone who can watch your network can read it. Both switches are needed: with LAN access off, T3 Code listens only inside the add-on, even if a port is mapped.
 
-Notes:
+What works over this route:
 
-- T3 Code's linked environments (`t3 environment link`, agent-to-agent links) refuse plain HTTP addresses other than loopback. Use T3 Connect for those.
-- The hosted web app (`app.t3.codes`) needs HTTPS; pair the desktop or mobile app instead.
+- **Adding the add-on to your T3 Code apps.** T3 Code documents pairing its desktop and mobile apps over plain HTTP on a LAN. This add-on's trial has not tested that from a real app. The hosted web app (`app.t3.codes`) needs HTTPS, so use the desktop or mobile app, or open the pairing link (below) in a browser on your network.
+- **Linked environments** (agents on another T3 Code machine working here, set up with `t3 environment link` or **Settings → Environments → Linked environments**; the check is in the server, so it applies to both) are stricter. Over plain HTTP, T3 Code 0.1.16 accepts only loopback addresses (`localhost`, `127.x`, `::1`) and Tailscale names (`*.ts.net`, or Tailscale's `fd7a:115c:a1e0::/48` IPv6 addresses). It refuses LAN IP addresses (`192.168.x`, `10.x`), bare hostnames, `.local` names and Tailscale's `100.x` IPv4 addresses with "is plain http, which would send the link's credentials unencrypted". For a linked environment, use T3 Connect, an HTTPS address, or the machine's `*.ts.net` name if your network has Tailscale (untested with Home Assistant's Tailscale add-on).
 
 ## Pairing codes
 
@@ -45,9 +45,19 @@ Each start logs one pairing code:
 Pairing code (single use, expires 2026-01-01T12:10:00.000Z): XXXXXXXXXXXX
 ```
 
-It works once and expires 10 minutes after the add-on starts. Restart the add-on to get a new one. T3 Code also logs its own pairing URL on start, which expires after 5 minutes. Treat both like passwords: anyone who can read the add-on's log (Home Assistant administrators) can use an unexpired code.
+It works once and expires 10 minutes after the add-on starts. Restart the add-on to get a new one. Treat it like a password: anyone who can read the add-on's log (Home Assistant administrators) can use an unexpired code. The add-on writes it nowhere else.
 
-Devices that reach the add-on through T3 Connect need no pairing code. You need one to link the add-on as another environment's linked environment, or for LAN pairing.
+With LAN access on, the add-on also logs a ready-made link with the same code, built from your Home Assistant machine's IPv4 address and the host port you mapped to `3773/tcp`:
+
+```
+Pairing link for devices on your network (same code, plain HTTP): http://192.0.2.10:3773/pair#token=XXXXXXXXXXXX
+```
+
+If the add-on can't read the address or the port from the Supervisor (for example because no host port is mapped), it logs only the code. Combine it with `http://<Home Assistant IP>:<mapped port>` yourself.
+
+T3 Code also logs its own pairing URL on start. That URL points at `127.0.0.1` inside the add-on and can't be used from another device, so the add-on replaces it in the log with a pointer to its own code.
+
+Devices that reach the add-on through T3 Connect need no pairing code. You need one for LAN pairing, or to link the add-on as another environment's linked environment.
 
 ## Providers
 

@@ -143,18 +143,55 @@ log_connect_request() {
     bashio::log.info "T3 Connect: on a signed-in device open your account menu, T3 Connect, and approve only if it shows code ${code}"
 }
 
+# The address other devices use to reach the server when LAN access is on:
+# the host's LAN IPv4 address and the host port mapped to 3773/tcp, both read
+# from the Supervisor. LAN_HOST_ADDRESS and LAN_HOST_PORT override them for
+# local Docker runs. Prints nothing if either is unknown.
+lan_base_url() {
+    local address="${LAN_HOST_ADDRESS:-}"
+    local host_port="${LAN_HOST_PORT:-}"
+
+    if [ -z "$host_port" ]; then
+        host_port=$(bashio::app.port "${PORT}/tcp" 2>/dev/null) || host_port=""
+    fi
+    if [ -z "$address" ]; then
+        address=$(bashio::network.ipv4_address 2>/dev/null | head -n 1) || address=""
+        address="${address%%/*}"
+    fi
+    if [ -z "$address" ] || [ "$address" = "null" ] \
+        || [ -z "$host_port" ] || [ "$host_port" = "null" ]; then
+        return 0
+    fi
+    echo "http://${address}:${host_port}"
+}
+
 # Mint a short-lived, single-use pairing code once the server is up, for
-# `t3 environment link` and for direct LAN pairing. Restart the add-on for a
-# new one; unused codes expire after PAIRING_TTL.
+# `t3 environment link` and for direct LAN pairing. It goes to the add-on log
+# only. Restart the add-on for a new one; unused codes expire after PAIRING_TTL.
 print_pairing_code() {
-    local output token expires
+    local lan_access="$1"
+    local base_url="" output token expires pair_url
+    local base_args=()
+
+    if [ "$lan_access" = "true" ]; then
+        base_url=$(lan_base_url)
+        if [ -n "$base_url" ]; then
+            base_args=(--base-url "$base_url")
+        fi
+    fi
 
     for _ in $(seq 1 60); do
-        if output=$(t3 auth pairing create --ttl "$PAIRING_TTL" --label "Add-on log" --json 2>/dev/null); then
-            token=$(jq -r '.credential // .token // empty' <<< "$output" 2>/dev/null) || token=""
+        if output=$(t3 auth pairing create --ttl "$PAIRING_TTL" --label "Add-on log" "${base_args[@]}" --json 2>/dev/null); then
+            token=$(jq -r '.credential // empty' <<< "$output" 2>/dev/null) || token=""
             expires=$(jq -r '.expiresAt // empty' <<< "$output" 2>/dev/null) || expires=""
+            pair_url=$(jq -r '.pairUrl // empty' <<< "$output" 2>/dev/null) || pair_url=""
             if [ -n "$token" ]; then
                 bashio::log.info "Pairing code (single use, expires ${expires}): ${token}"
+                if [ -n "$pair_url" ]; then
+                    bashio::log.info "Pairing link for devices on your network (same code, plain HTTP): ${pair_url}"
+                elif [ "$lan_access" = "true" ]; then
+                    bashio::log.info "For LAN pairing, use the code with http://<Home Assistant IP>:<host port mapped to ${PORT}/tcp> (the add-on could not read them from the Supervisor)"
+                fi
                 return 0
             fi
         fi
@@ -171,11 +208,16 @@ start_server() {
     # reaches the server on 127.0.0.1, so nothing needs to listen elsewhere.
     host_args=(--host 127.0.0.1)
     if [ "$lan_access" = "true" ]; then
-        bashio::log.warning "LAN access is on: anyone who can reach port ${PORT} and read a pairing code can control this add-on. Plain HTTP"
+        bashio::log.warning "LAN access is on: anyone who can reach the mapped port and read a pairing code can control this add-on. Plain HTTP"
         host_args=(--host 0.0.0.0 --lan)
     fi
 
-    print_pairing_code &
+    print_pairing_code "$lan_access" &
+
+    # T3 Code logs its own pairing URL on start. It points at 127.0.0.1 inside
+    # the add-on, so it can't be used from another device; drop its token and
+    # point at the add-on's own code instead.
+    exec > >(sed -u -E 's|^( *pairingUrl: ).*$|\1(only reachable inside the add-on; use the add-on'"'"'s pairing code above)|')
 
     cd /config
     bashio::log.info "Starting T3 Code $(/opt/t3/t3 --version) on port ${PORT} with project /config"
