@@ -18,8 +18,8 @@ url: "https://github.com/incognitojam/home-assistant-addons"
 # directly over the LAN.
 #
 # The port is published by default so lan_access is the only switch: with it
-# off, T3 Code listens only on the container's loopback interface, so the
-# published port reaches nothing and connections to it are refused.
+# off, T3 Code listens only on the container's loopback interface, so nothing
+# answers on the published port.
 ports:
   3773/tcp: 3773
 
@@ -51,3 +51,8 @@ hassio_role: manager
 homeassistant_api: true
 
 startup: services
+
+# T3 Code's database (and Codex's) are SQLite files written continuously in
+# WAL mode, which a copy taken while running can catch half-written. Stop the
+# add-on for backups instead; Supervisor starts it again afterwards.
+backup: cold

@@ -50,7 +50,10 @@ jobs:
         run: |
           only=""
           if [[ "${GITHUB_EVENT_NAME}" == pull_request ]]; then
-            files="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename')"
+            # A rename's old path counts too, so moving a file between
+            # add-ons validates both.
+            files="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" \
+              --jq '.[] | .filename, (.previous_filename // empty)')"
             echo "${files}"
             for addon in claude-terminal codex-terminal t3-code; do
               if ! grep -v "^${addon}/" <<< "${files}" > /dev/null; then

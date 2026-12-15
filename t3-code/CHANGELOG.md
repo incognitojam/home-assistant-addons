@@ -11,4 +11,5 @@ First release.
 - Names its T3 Code environment and `/config` project after your Home Assistant instance.
 - Gives Claude Code and Codex guidance about working safely on Home Assistant.
 - T3 Code's data, the agents' installations and their sign-ins persist across restarts and updates.
+- The add-on is stopped while it is backed up, so its databases are copied consistently.
 - Unofficial: not affiliated with or endorsed by T3 Tools, Inc.

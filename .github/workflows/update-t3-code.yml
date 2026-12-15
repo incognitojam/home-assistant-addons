@@ -28,6 +28,8 @@ env:
 jobs:
   update:
     name: Update and open pull request
+    # The pull request is based on the checked-out ref, so only run from main.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
@@ -37,6 +39,10 @@ jobs:
         with:
           client-id: ${{ secrets.CODEX_UPDATE_APP_CLIENT_ID }}
           private-key: ${{ secrets.CODEX_UPDATE_APP_PRIVATE_KEY }}
+          # Only what this workflow uses: push the branch, open the pull
+          # request, read releases. No Actions access (no reruns, no merges).
+          permission-contents: write
+          permission-pull-requests: write
 
       - name: Checkout
         uses: actions/checkout@v7
@@ -59,15 +65,32 @@ jobs:
           PREVIOUS_T3_RELEASE: ${{ steps.update.outputs.previous_t3_release }}
           ADDON_VERSION: ${{ steps.update.outputs.addon_version }}
           PREVIOUS_ADDON_VERSION: ${{ steps.update.outputs.previous_addon_version }}
+          REQUESTED_RELEASE: ${{ inputs.t3_release }}
         run: |
           title="t3-code: update T3 Code to ${T3_RELEASE} (${ADDON_VERSION})"
           number="$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[0].number // empty')"
 
-          # This release's pull request is already open and waiting for review.
+          # Closing a pull request for a T3 Code release without merging it
+          # skips that release; a scheduled run doesn't reopen it. A manual run
+          # that names the release does.
+          if [[ -z "${number}" && -z "${REQUESTED_RELEASE}" ]]; then
+            skipped="$(gh pr list --head "${BRANCH}" --state closed --limit 50 --json title,mergedAt \
+              --jq "[.[] | select(.mergedAt == null and (.title | contains(\"T3 Code to ${T3_RELEASE} \")))] | length")"
+            if [[ "${skipped}" != "0" ]]; then
+              echo "A pull request for T3 Code ${T3_RELEASE} was closed without merging; skipping this release."
+              exit 0
+            fi
+          fi
+
+          # Leave the open pull request alone only if it still pins this
+          # release and the add-on version main's next release would get.
+          # Otherwise (main has moved, for example a manual release took that
+          # version), rebuild the branch from main.
           if [[ -n "${number}" ]] \
               && git fetch --depth=1 origin "${BRANCH}" \
-              && git show FETCH_HEAD:t3-code/Dockerfile | grep -qx "ARG T3_VERSION=${T3_RELEASE}"; then
-            echo "#${number} already pins T3 Code ${T3_RELEASE}."
+              && git show FETCH_HEAD:t3-code/Dockerfile | grep -qx "ARG T3_VERSION=${T3_RELEASE}" \
+              && git show FETCH_HEAD:t3-code/config.yaml | grep -qx "version: \"${ADDON_VERSION}\""; then
+            echo "#${number} already pins T3 Code ${T3_RELEASE} as add-on ${ADDON_VERSION}."
             exit 0
           fi
 

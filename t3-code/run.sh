@@ -11,29 +11,34 @@ readonly PAIRING_TTL=10m
 # Set by request_t3_connect: true when this machine is on T3 Connect or has a
 # request waiting for approval.
 CONNECT_ROUTE=false
+# Set when t3_connect_email is set but its request could not be made.
+CONNECT_REQUEST_FAILED=false
 
 # Read an add-on option. An environment override wins (for local Docker runs,
-# which have no Supervisor); otherwise ask the Supervisor, then fall back to
-# the options file the Supervisor writes at start, then to the default.
+# which have no Supervisor). Otherwise read the options file the Supervisor
+# writes, resolved, before every start; ask the Supervisor only if that file
+# is missing. Reading the file first also keeps the Claude token out of
+# bashio's option cache in /tmp.
 get_addon_option() {
     local key="$1"
     local default="$2"
     local override="${3:-}"
-    local value
+    local value=""
 
     if [ -n "$override" ]; then
-        echo "$override"
+        printf '%s\n' "$override"
         return 0
     fi
 
-    value=$(bashio::config "$key" 2>/dev/null) || true
-    if [ -z "$value" ] || [ "$value" = "null" ]; then
-        value=$(jq -r --arg key "$key" '.[$key] // empty' /data/options.json 2>/dev/null) || true
+    if [ -f /data/options.json ]; then
+        value=$(jq -r --arg key "$key" '.[$key] // empty | tostring' /data/options.json 2>/dev/null) || value=""
+    else
+        value=$(bashio::config "$key" 2>/dev/null) || value=""
     fi
     if [ -z "$value" ] || [ "$value" = "null" ]; then
         value="$default"
     fi
-    echo "$value"
+    printf '%s\n' "$value"
 }
 
 # Everything T3 Code and the agents keep (T3's database, pairings and T3
@@ -70,14 +75,16 @@ init_environment() {
     bashio::log.info "Home: $HOME"
 }
 
-# Names the add-on gives the T3 Code environment and the /config project, and
-# the names it set last time, so a later change of the Home Assistant name
-# follows through only while the owner hasn't renamed them in T3 Code.
+# Names the add-on gives the T3 Code environment and the /config project. The
+# state file records what it set last time (and the project's id), so a later
+# change of the Home Assistant name follows through only while the current
+# name is still exactly that; any other name is the owner's.
 readonly NAMES_STATE=/data/t3-code-names.json
-# Names earlier trial builds or T3 Code itself gave, which still count as the
-# add-on's own: "Home Assistant" and "<name> (Home Assistant)" for the
-# environment, "config", "Home Assistant config" and "<name> (Home Assistant
-# config)" for the project.
+# Only on an install without that state file (trial builds before it
+# existed), these names count as the add-on's: "Home Assistant" and
+# "<name> (Home Assistant)" for the environment, "config", "Home Assistant",
+# "Home Assistant config" and "<name> (Home Assistant config)" for the
+# project.
 is_addon_environment_name() {
     [ "$1" = "Home Assistant" ] || [[ "$1" == *" (Home Assistant)" ]]
 }
@@ -93,7 +100,7 @@ readonly PROJECT_ICON='{"kind":"lucide","name":"house","color":"gray"}'
 # `startup: services`, so this fails until Core answers.
 ha_location_name() {
     if [ -n "${HA_LOCATION_NAME:-}" ]; then
-        echo "$HA_LOCATION_NAME"
+        printf '%s\n' "$HA_LOCATION_NAME"
         return 0
     fi
     [ -n "${SUPERVISOR_TOKEN:-}" ] || return 1
@@ -115,7 +122,7 @@ ha_hostname() {
     if [ "$hostname" = "homeassistant" ]; then
         return 1
     fi
-    echo "$hostname"
+    printf '%s\n' "$hostname"
 }
 
 # Talk to the running server's HTTP API with a short-lived session that is
@@ -127,19 +134,19 @@ server_api() {
     session=$(t3 auth session issue --scope "$scope" --ttl 2m --label "Add-on naming" --json 2>/dev/null) || return 1
     token=$(jq -r '.token // empty' <<< "$session")
     session_id=$(jq -r '.sessionId // empty' <<< "$session")
+    # The header goes to curl on stdin, so the bearer never appears on a
+    # command line.
+    local body_args=()
     if [ -n "$body" ]; then
-        output=$(curl -fsS -m 10 -X "$method" -H "Authorization: Bearer ${token}" \
-            -H "Content-Type: application/json" --data "$body" \
-            "http://127.0.0.1:${PORT}${path}" 2>/dev/null) || status=1
-    else
-        output=$(curl -fsS -m 10 -X "$method" -H "Authorization: Bearer ${token}" \
-            "http://127.0.0.1:${PORT}${path}" 2>/dev/null) || status=1
+        body_args=(-H "Content-Type: application/json" --data "$body")
     fi
+    output=$(curl -fsS -m 10 -X "$method" -H @- "${body_args[@]}" \
+        "http://127.0.0.1:${PORT}${path}" 2>/dev/null <<< "Authorization: Bearer ${token}") || status=1
     if [ -n "$session_id" ]; then
         t3 auth session revoke "$session_id" >/dev/null 2>&1 || true
     fi
     [ "$status" -eq 0 ] || return 1
-    echo "$output"
+    printf '%s\n' "$output"
 }
 
 # The /config project as JSON (id, title, projectIcon).
@@ -156,6 +163,7 @@ read_project() {
 apply_names() {
     local base="" attempt env_name project_title settings current state_env state_project
     local project="" current_icon payload state_icon title_ours=false
+    local state_project_id initialized project_id=""
     settings="$T3_HOME/userdata/settings.json"
 
     local source="" why=""
@@ -198,10 +206,15 @@ apply_names() {
     state_project=$(jq -r '.project // empty' "$NAMES_STATE" 2>/dev/null) || state_project=""
     state_icon=$(jq -r '.icon // false' "$NAMES_STATE" 2>/dev/null) || state_icon=false
     [ "$state_icon" = "true" ] || state_icon=false
+    state_project_id=$(jq -r '.projectId // empty' "$NAMES_STATE" 2>/dev/null) || state_project_id=""
+    initialized=false
+    [ -f "$NAMES_STATE" ] && initialized=true
 
     current=$(jq -r '.environmentName // empty' "$settings" 2>/dev/null) || current=""
-    if [ -z "$current" ] || [ "$current" = "$state_env" ] || is_addon_environment_name "$current"; then
-        if [ "$current" = "$env_name" ] || t3 environment name "$env_name" >/dev/null 2>&1; then
+    if [ -z "$current" ] || { [ -n "$state_env" ] && [ "$current" = "$state_env" ]; } \
+        || { [ "$initialized" = "false" ] && is_addon_environment_name "$current"; }; then
+        # `--` lets a name that starts with "-" through as a name.
+        if [ "$current" = "$env_name" ] || t3 environment name -- "$env_name" >/dev/null 2>&1; then
             state_env="$env_name"
             [ "$current" = "$env_name" ] || bashio::log.info "Naming: environment is now \"${env_name}\""
         else
@@ -225,11 +238,23 @@ apply_names() {
         sleep 2
     done
     current=$(jq -r '.title // empty' <<< "$project" 2>/dev/null) || current=""
+    project_id=$(jq -r '.id // empty' <<< "$project" 2>/dev/null) || project_id=""
+    # A project with another id was created anew (T3 Code registers /config
+    # again, titled "config", after the owner removes it), so its title and
+    # icon are T3's defaults again.
+    if [ -n "$project_id" ] && [ -n "$state_project_id" ] && [ "$project_id" != "$state_project_id" ]; then
+        state_project=""
+        state_icon=false
+        if [ "$current" = "config" ]; then
+            state_project="config"
+        fi
+    fi
     if [ -z "$current" ]; then
         bashio::log.warning "Naming: could not read the /config project"
-    elif [ "$current" = "$state_project" ] || is_addon_project_title "$current"; then
+    elif { [ -n "$state_project" ] && [ "$current" = "$state_project" ]; } \
+        || { [ "$initialized" = "false" ] && is_addon_project_title "$current"; }; then
         title_ours=true
-        if [ "$current" = "$project_title" ] || t3 project rename /config "$project_title" >/dev/null 2>&1; then
+        if [ "$current" = "$project_title" ] || t3 project rename -- /config "$project_title" >/dev/null 2>&1; then
             state_project="$project_title"
             [ "$current" = "$project_title" ] || bashio::log.info "Naming: /config project is now \"${project_title}\""
         else
@@ -262,7 +287,8 @@ apply_names() {
     fi
 
     if ! jq -n --arg environment "$state_env" --arg project "$state_project" --argjson icon "$state_icon" \
-        '{environment: $environment, project: $project, icon: $icon}' > "${NAMES_STATE}.tmp" \
+        --arg projectId "${project_id:-$state_project_id}" \
+        '{environment: $environment, project: $project, icon: $icon, projectId: $projectId}' > "${NAMES_STATE}.tmp" \
         || ! mv "${NAMES_STATE}.tmp" "$NAMES_STATE"; then
         rm -f "${NAMES_STATE}.tmp"
     fi
@@ -393,7 +419,8 @@ configure_oauth_token() {
 # to that account approves the request (checking the code) from another device,
 # within 7 days, and the running server then links itself.
 request_t3_connect() {
-    local email raw_email status_json linked request_json request_status request_for wanted_for
+    local email raw_email email_hash status_json enabled linked request_json request_status
+    local request_for requested_hash linked_hash
 
     email=$(get_addon_option 't3_connect_email' '' "${T3_CONNECT_EMAIL:-}")
     email="${email//[[:space:]]/}"
@@ -402,38 +429,69 @@ request_t3_connect() {
         bashio::log.error "T3 Connect: t3_connect_email is not an email address; T3 Connect stays off until it is fixed"
         email=""
     fi
+    email_hash=""
+    if [ -n "$email" ]; then
+        email_hash=$(printf '%s' "${email,,}" | sha256sum | cut -d ' ' -f1)
+    fi
+    requested_hash=$(jq -r '.requested // empty' "$CONNECT_STATE" 2>/dev/null) || requested_hash=""
+    linked_hash=$(jq -r '.linked // empty' "$CONNECT_STATE" 2>/dev/null) || linked_hash=""
 
-    status_json=$(timeout 60 t3 connect status --json 2>/dev/null) || status_json='{}'
-    linked=$(jq -r '.linked // false' <<< "$status_json" 2>/dev/null) || linked=false
-    if [ "$linked" = "true" ]; then
-        if [ -n "$email" ]; then
-            bashio::log.info "T3 Connect: linked. Devices signed in to your T3 account can reach this add-on"
-        else
-            bashio::log.info "T3 Connect: linked. Devices signed in to your T3 account can reach this add-on. t3_connect_email is only needed to make the request, so leaving it empty is fine"
-        fi
-        CONNECT_ROUTE=true
+    # Both commands read local state only and answer in about a second. When
+    # either fails, the add-on can't tell whether this machine is linked, so
+    # it changes nothing: no new request, nothing withdrawn.
+    if ! status_json=$(timeout 15 t3 status --json 2>/dev/null) \
+        || ! enabled=$(jq -er '.connect.enabled | if type == "boolean" then tostring else error end' <<< "$status_json" 2>/dev/null); then
+        connect_state_unknown "local settings"
+        return 0
+    fi
+    linked=false
+    if [ "$enabled" = "true" ]; then
+        linked=true
+    elif ! status_json=$(timeout 15 t3 connect status --json 2>/dev/null) \
+        || ! linked=$(jq -er '.linked | if type == "boolean" then tostring else error end' <<< "$status_json" 2>/dev/null); then
+        connect_state_unknown "link status"
         return 0
     fi
 
-    request_json=$(timeout 30 t3 connect request status --json 2>/dev/null) || request_json='{}'
+    if [ "$linked" = "true" ]; then
+        CONNECT_ROUTE=true
+        # The request that led to the link was for the address recorded then.
+        if [ -z "$linked_hash" ] && [ -n "$requested_hash" ]; then
+            linked_hash="$requested_hash"
+            save_connect_state "" "$linked_hash"
+        fi
+        if [ -z "$email" ]; then
+            bashio::log.info "T3 Connect: linked. Devices signed in to your T3 account can reach this add-on. t3_connect_email is only needed to make the request, so leaving it empty is fine"
+        elif [ -n "$linked_hash" ] && [ "$email_hash" != "$linked_hash" ]; then
+            bashio::log.warning "T3 Connect: linked, but to the account of an earlier t3_connect_email, not the one set now. The add-on stays on that account. To move it, deregister it there (account menu, T3 Connect, Deregister), then restart the add-on to request the new address"
+        else
+            bashio::log.info "T3 Connect: linked. Devices signed in to your T3 account can reach this add-on"
+        fi
+        return 0
+    fi
+
+    if ! request_json=$(timeout 15 t3 connect request status --json 2>/dev/null); then
+        # Also fails when there has never been a request.
+        request_json='{}'
+    fi
     request_status=$(jq -r '.status // empty' <<< "$request_json" 2>/dev/null) || request_status=""
     request_for=$(jq -r '.for // empty' <<< "$request_json" 2>/dev/null) || request_for=""
 
     # Keep a pending request for the same address; it stays valid for 7 days
-    # and the code must not change while the owner is checking it. A request
-    # for another address, or with the option cleared, is withdrawn.
-    wanted_for=""
-    if [ -n "$email" ]; then
-        wanted_for="${email:0:1}***@${email#*@}"
-    fi
+    # and the code must not change while the owner is checking it. The
+    # address it was made for is recorded as a hash of the full address,
+    # because T3 shows only a masked form. A request for another address, one
+    # whose address wasn't recorded, or one with the option cleared is
+    # withdrawn.
     if [ "$request_status" = "pending" ] || [ "$request_status" = "approved" ]; then
-        if [ -n "$wanted_for" ] && [ "$request_for" = "$wanted_for" ]; then
+        if [ -n "$email_hash" ] && [ "$requested_hash" = "$email_hash" ]; then
             log_connect_request "$request_json"
             CONNECT_ROUTE=true
             return 0
         fi
         bashio::log.info "T3 Connect: withdrawing the request for ${request_for}, because t3_connect_email changed"
-        timeout 30 t3 connect request cancel >/dev/null 2>&1 || true
+        timeout 15 t3 connect request cancel >/dev/null 2>&1 || true
+        save_connect_state "" ""
     fi
 
     if [ -z "$email" ]; then
@@ -447,13 +505,37 @@ request_t3_connect() {
     fi
     remember_option_set t3_connect_email true
 
-    if ! request_json=$(timeout 120 t3 connect --for "$email" --json 2>/dev/null) \
+    if ! request_json=$(timeout 30 t3 connect --for "$email" --json 2>/dev/null) \
         || [ -z "$(jq -r '.code // empty' <<< "$request_json" 2>/dev/null)" ]; then
-        bashio::log.warning "T3 Connect: could not create a request for ${wanted_for}; the add-on retries on its next start"
+        bashio::log.warning "T3 Connect: could not create a request for ${email:0:1}***@${email#*@}; the add-on retries on its next start"
+        CONNECT_REQUEST_FAILED=true
         return 0
     fi
+    save_connect_state "$email_hash" ""
     log_connect_request "$request_json"
     CONNECT_ROUTE=true
+}
+
+# The add-on couldn't read T3 Connect's state. Leave everything as it is and
+# still create a pairing code, since the machine may well be linked.
+connect_state_unknown() {
+    bashio::log.warning "T3 Connect: could not read the ${1}; leaving T3 Connect as it is. Restart the add-on to try again"
+    CONNECT_ROUTE=true
+}
+
+# Hashes of the full email address of the pending request and of the one the
+# machine was linked with. An empty argument clears that field, except that
+# linking keeps the requested address as the linked one.
+readonly CONNECT_STATE=/data/t3-code-connect.json
+save_connect_state() {
+    local tmp
+    tmp=$(mktemp "${CONNECT_STATE}.XXXXXX") || return 0
+    if jq -n --arg requested "$1" --arg linked "$2" \
+        '{requested: $requested, linked: $linked} | with_entries(select(.value != ""))' > "$tmp" \
+        && mv "$tmp" "$CONNECT_STATE"; then
+        return 0
+    fi
+    rm -f "$tmp"
 }
 
 log_connect_request() {
@@ -565,18 +647,23 @@ start_server() {
     fi
 
     # A pairing code is only useful if a device can reach the server.
+    local pairing_note
     if [ "$CONNECT_ROUTE" = "true" ] || [ "$lan_access" = "true" ]; then
         print_pairing_code &
+        pairing_note="only reachable inside the add-on; use the add-on's pairing code above"
+    elif [ "$CONNECT_REQUEST_FAILED" = "true" ]; then
+        bashio::log.warning "No device can reach T3 Code until the T3 Connect request is made, so no pairing code is created. Restart the add-on once it can reach the internet"
+        pairing_note="only reachable inside the add-on"
     else
         bashio::log.warning "No access route is configured, so no device can reach T3 Code and no pairing code is created. Set t3_connect_email (T3 Connect, recommended) or turn on lan_access, then restart"
+        pairing_note="only reachable inside the add-on"
     fi
 
-    # T3 Code logs its own pairing URL on start. It points at 127.0.0.1 inside
-    # the add-on, so it can't be used from another device; drop its token and
-    # point at the add-on's own code instead.
     apply_names &
 
-    exec > >(sed -u -E 's|^( *pairingUrl: ).*$|\1(only reachable inside the add-on; use the add-on'"'"'s pairing code above)|')
+    # T3 Code logs its own pairing URL on start. It points at 127.0.0.1 inside
+    # the add-on, so it can't be used from another device; drop its token.
+    exec > >(sed -u -E "s|^( *pairingUrl: ).*\$|\\1(${pairing_note})|")
 
     cd /config
     bashio::log.info "Starting T3 Code $(/opt/t3/t3 --version) on port ${PORT} with project /config"

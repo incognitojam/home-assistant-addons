@@ -34,11 +34,11 @@ T3 Connect links the add-on to your free T3 account through T3's relay. The add-
 
 The add-on never receives your T3 account's sign-in. It uses one of your account's T3 Connect host machines: free accounts can link three, and paid T3 Chat plans more. To make new devices need your approval, turn on **Require approval for new devices** in **Settings → Sharing & access** for this environment in a T3 Code app.
 
-The email is only needed to make the request. After the link is made you can leave the field empty, and the log says the link is still active. Clearing it while a request is still waiting withdraws that request. To remove the add-on from your account, use the account menu → **T3 Connect → Deregister**.
+The email is only needed to make the request. After the link is made you can leave the field empty, and the log says the link is still active. Changing it doesn't move a linked add-on to another account: the log says so, and to move it you deregister it (account menu → **T3 Connect → Deregister**), then restart the add-on with the new address. Changing or clearing the email while a request is still waiting withdraws that request. If the add-on can't read T3 Connect's state at start, it leaves everything as it is and says so in the log.
 
 ### LAN access
 
-Turn on **LAN access** to let devices on your network connect directly on port 3773 of your Home Assistant machine. That option is the only switch. The port is published by default, but with LAN access off, T3 Code listens only inside the add-on and connections to the port are refused.
+Turn on **LAN access** to let devices on your network connect directly on port 3773 of your Home Assistant machine. That option is the only switch. The port is published by default, but with LAN access off, T3 Code listens only inside the add-on and nothing answers on the port.
 
 LAN access is plain HTTP with a pairing code as the only lock. Anyone on your network who reads a valid code can run agents with write access to your configuration and the Supervisor, and anyone who can watch your network traffic can read it. Use it only on a network you trust.
 
@@ -94,7 +94,7 @@ The add-on gives both agents guidance about working safely on Home Assistant (ch
 
 ## Names
 
-The add-on names its T3 Code environment and the `/config` project after your Home Assistant instance (**Settings → System → General → Name**), and gives the project a house icon. If the instance still has the default name "Home", the host's name is used, else plain "Home Assistant". The log's `Naming: using …` line says which name it used and where it came from. When you rename the instance, the add-on follows on its next start, unless you have renamed the environment or project in T3 Code yourself. Names and icons you choose there are never overwritten.
+The add-on names its T3 Code environment and the `/config` project after your Home Assistant instance (**Settings → System → General → Name**), and gives the project a house icon. If the instance still has the default name "Home", the host's name is used, else plain "Home Assistant". The log's `Naming: using …` line says which name it used and where it came from. When you rename the instance, the add-on follows on its next start, as long as the environment and project still have the name the add-on gave them. Once you rename either in T3 Code, or change the project's icon, the add-on leaves it alone. If you remove the `/config` project, T3 Code registers it again and the add-on names it again.
 
 ## What is stored where
 
@@ -102,9 +102,11 @@ Everything persists in the add-on's private storage, `/data`, and survives resta
 
 - `/data/t3`: T3 Code's database (projects, threads), pairings, settings, and its T3 Connect key.
 - `/data/home`: the home directory, with the Claude Code and Codex installations and their sign-ins (`.claude`, `.codex`).
-- `/data/options.json`: written by the Supervisor at each start, with your options, including the Claude token.
+- `/data/options.json`: written by the Supervisor at each start, with your options, including the Claude token. The add-on reads its options from this file, and passes the token to T3 Code in its environment, so agents can read it with `env`.
 
 Add-on backups include all of this: your T3 Code history, provider sign-ins, and the Claude token. Protect backups with encryption. A backup restores only into this same add-on.
+
+The add-on is stopped while it is backed up, because T3 Code and Codex keep live databases there that a running copy could catch half-written. Home Assistant starts it again afterwards. While it is stopped, agents stop: a turn that is running during a backup, including the nightly automatic one, is interrupted.
 
 Agents work in `/config`, which belongs to Home Assistant's own backups. Anything else in the container, such as packages an agent installs with `apt-get`, is lost on restart.
 
@@ -128,5 +130,7 @@ Check the log after each start. The add-on explains each of these:
 - `… was set at the last start and is empty now`: a saved email or token disappeared. Enter it again if you didn't clear it.
 - `A full Claude sign-in is still saved`: sign Claude out from **Settings → Providers** if you use the token.
 - `could not create a request`: the add-on couldn't reach T3's servers; it tries again on the next start.
+- `could not read the local settings` or `could not read the link status`: T3 Connect is left as it was; restart the add-on to try again.
+- `linked, but to the account of an earlier t3_connect_email`: the add-on stays on the first account. Deregister it there, then restart to request the new address.
 
 For problems, use the [repository issue tracker](https://github.com/incognitojam/home-assistant-addons/issues), with logs that don't include codes, tokens or email addresses.

@@ -87,10 +87,20 @@ identity() {
     '
 }
 
+# HTTP status of the web client at the container's own address, from a
+# sibling container: 000 when nothing answers.
+sibling_probe() {
+    local ip
+    ip="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$1")"
+    [[ -n "${ip}" ]] || fail "could not read the address of $1"
+    docker run --rm --entrypoint curl "${IMAGE}" \
+        -s --max-time 5 -o /dev/null -w '%{http_code}' "http://${ip}:3773/" 2>/dev/null || true
+}
+
 docker volume create "${volume}" >/dev/null
 docker volume create "${config_volume}" >/dev/null
 
-# 1. Fresh /data, LAN access off, a Claude token set.
+# 1. Fresh /data, no access route, a Claude token from the environment.
 start "${run_id}-a" --env "CLAUDE_CODE_OAUTH_TOKEN=${pasted_token}"
 wait_for_log "${run_id}-a" 'Listening on http://127\.0\.0\.1:3773'
 pass "server is ready from an empty /data"
@@ -105,11 +115,8 @@ port="$(host_port "${run_id}-a")"
 if curl -sS --max-time 5 -o /dev/null "http://127.0.0.1:${port}/" 2>/dev/null; then
     fail "with LAN access off, the published port answered"
 fi
-ip="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "${run_id}-a")"
-if docker run --rm --entrypoint curl "${IMAGE}" \
-        -sS --max-time 5 -o /dev/null "http://${ip}:3773/" >/dev/null 2>&1; then
-    fail "with LAN access off, the container address answered"
-fi
+code="$(sibling_probe "${run_id}-a")"
+[[ "${code}" == "000" ]] || fail "with LAN access off, the container address answered ${code}"
 pass "with LAN access off, nothing answers from outside the container"
 
 docker exec "${run_id}-a" bash -c '
@@ -130,14 +137,64 @@ if grep -qF -e "${token:12}" <<< "${cmdlines}"; then
 fi
 pass "the Claude token is exported to T3 Code and not logged"
 
-# 2. Replace the container on the same /data.
+grep -qF -e 'No access route is configured' <<< "${logs}" \
+    || fail "with no access route, the log does not say so"
+if grep -qF -e 'Pairing code' <<< "${logs}"; then
+    fail "a pairing code was created with no access route"
+fi
+if grep -q -e 'token=' <<< "${logs}"; then
+    fail "a pairing URL with a token appears in the log"
+fi
+pass "with no access route, no pairing code is created and T3's pairing URL is masked"
+
+mode="$(docker exec "${run_id}-a" jq -r '.defaultRuntimeMode // empty' /data/t3/userdata/settings.json)"
+[[ "${mode}" == "auto" ]] || fail "new threads default to '${mode}', expected auto"
+wait_for_log "${run_id}-a" 'Naming: /config project icon set' 60
+sessions="$(docker exec "${run_id}-a" t3 auth session list --json \
+    | jq '[(if type == "array" then .[] else .sessions[] end) | select(.client.label? == "Add-on naming")] | length')"
+[[ "${sessions}" == "0" ]] || fail "${sessions} naming session(s) left active"
+pass "new threads default to auto, and the naming sessions are revoked"
+
+for args in "update" "--base-dir /tmp/elsewhere update" "up" "service install"; do
+    # shellcheck disable=SC2086 # split the argument list on purpose
+    if docker exec "${run_id}-a" t3 ${args} >/dev/null 2>&1; then
+        fail "the t3 wrapper allowed: t3 ${args}"
+    fi
+done
+docker exec "${run_id}-a" t3 --version >/dev/null || fail "the t3 wrapper refused t3 --version"
+pass "the t3 wrapper refuses update, up and service, also after global flags"
+
+# The owner renames both in T3 Code; the add-on must keep those names.
+docker exec "${run_id}-a" bash -c 't3 environment name -- "Owner Env" && t3 project rename -- /config "Owner Project"' >/dev/null
+
+# 2. Replace the container on the same /data. The token now comes from
+# /data/options.json, the file the Supervisor writes, not the environment.
 docker rm -f "${run_id}-a" >/dev/null
+docker run --rm --volume "${volume}:/data" --entrypoint bash "${IMAGE}" -c \
+    "jq -n --arg t '${pasted_token}' '{t3_connect_email: \"\", lan_access: false, claude_code_oauth_token: \$t}' > /data/options.json" \
+    >/dev/null 2>&1
 start "${run_id}-b"
 wait_for_log "${run_id}-b" 'Listening on http://127\.0\.0\.1:3773'
-wait_for_log "${run_id}-b" 'Naming: using' 90
+wait_for_log "${run_id}-b" 'Naming: keeping the /config project title' 90
 second="$(identity "${run_id}-b")"
 [[ "${second}" == "${first}" ]] || fail "identity or project changed: ${first} -> ${second}"
 pass "a replaced container keeps its environment id and /config project"
+
+docker exec "${run_id}-b" bash -c '
+    pid=$(pgrep -f "/opt/t3/t3 --mode web" | head -n 1)
+    tr "\0" "\n" < "/proc/${pid}/environ" | grep -qx "CLAUDE_CODE_OAUTH_TOKEN='"${token}"'"
+' || fail "the token from /data/options.json did not reach T3 Code"
+logs="$(docker logs "${run_id}-b" 2>&1)"
+if grep -qF -e "${token:12}" <<< "${logs}"; then
+    fail "the token from /data/options.json appears in the add-on log"
+fi
+pass "the Claude token is read from /data/options.json"
+
+grep -qF -e 'Naming: keeping the environment name set in T3 Code' <<< "${logs}" \
+    || fail "the add-on did not keep the owner's environment name"
+names="$(docker exec "${run_id}-b" jq -r .environmentName /data/t3/userdata/settings.json)"
+[[ "${names}" == "Owner Env" ]] || fail "the environment is named '${names}', expected the owner's name"
+pass "names the owner set in T3 Code are kept"
 
 # 3. LAN access on: the server answers, but not without authentication.
 docker rm -f "${run_id}-b" >/dev/null
@@ -148,6 +205,12 @@ code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:
 [[ "${code}" == "401" ]] || fail "an unauthenticated API request returned ${code}, expected 401"
 code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/")"
 [[ "${code}" == "200" ]] || fail "the web client returned ${code}, expected 200"
+# Positive control for the probe used with LAN access off.
+code="$(sibling_probe "${run_id}-c")"
+[[ "${code}" == "200" ]] || fail "with LAN access on, the container address answered ${code}, expected 200"
 pass "with LAN access on, the server answers and rejects unauthenticated API requests"
+
+wait_for_log "${run_id}-c" 'Pairing code \(single use' 60
+pass "with LAN access on, a pairing code is logged"
 
 echo "All startup checks passed"
