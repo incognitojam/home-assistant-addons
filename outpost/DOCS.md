@@ -85,7 +85,14 @@ When the token expires, create a new one and replace it. To go back to a normal 
 
 Agents here work on your **live** Home Assistant configuration as root. What they change in `/config` takes effect when Home Assistant reloads or restarts, and they can use the `ha` CLI with the Supervisor's `manager` role to check the configuration, make backups, and restart Home Assistant or other add-ons.
 
-T3 Code normally starts new threads in **Full access**, where agents act without asking. On its first start, this add-on changes that default to **Auto** if you haven't chosen one. In Auto, each provider uses its own automatic-approval mode, so what runs without asking differs by provider. You can pick another mode for any thread, or change the default in T3 Code's settings. The add-on doesn't change it again.
+**By default, T3 Code starts new threads in Full access.** In Full access, agents edit your live Home Assistant configuration and run commands, including `ha` commands that restart Home Assistant or other add-ons, without asking you first. The add-on doesn't change this default; it leaves it to T3 Code.
+
+To have agents ask first, change the default for new threads in a T3 Code app: **Settings → Threads → New threads → Permissions**. A project can override it. To change one thread, use the **Permissions** menu in the composer's model picker (or `mod+shift+a`). The modes are:
+
+- **Supervised:** asks before commands and file changes.
+- **Auto-accept edits:** accepts file edits; commands may still ask.
+- **Auto:** each provider's own automatic review approves routine actions and asks about risky ones, so what runs without asking differs by provider.
+- **Full access:** asks about nothing.
 
 - **Claude Code** works in every mode, including with a long-lived token in Auto (confirmed on a Raspberry Pi 5). For **Full access**, the add-on sets `IS_SANDBOX=1`, without which Claude Code refuses that mode as root. That marker tells Claude Code it is in a sandbox; here the boundary is the add-on's container, which can still change your configuration and talk to the Supervisor.
 - **Codex** works, but its filesystem sandbox never engages on Home Assistant. Codex normally runs each command inside a sandbox built with bubblewrap. Here that sandbox can't start: the add-on container's AppArmor profile denies the mounts bubblewrap needs, and each attempt fails with `bwrap: Failed to make / slave: Permission denied`. Codex then asks to run the command outside the sandbox. In **Auto**, Codex's automatic reviewer approves that, so commands run without filesystem confinement and the reviewer's decision is the only check. On a Raspberry Pi 5, a Codex thread in Auto ran `id`, `pwd` and `ha core info` this way. The Codex terminal add-on behaves the same. **Full access** doesn't use the sandbox at all. In the modes below Auto, approval-required and auto-accept-edits, the approval presumably comes to you, but that hasn't been observed yet.
@@ -119,7 +126,7 @@ Everything persists in the add-on's private storage, `/data`, and survives resta
 - `/data/home`: the home directory, with the Claude Code and Codex installations and their sign-ins (`.claude`, `.codex`).
 - `/data/npm`: global npm packages agents install, such as MCP servers. The image includes `npm`, `npx` and `sqlite3`. Commands installed here or in `/data/home/.local/bin` are found after the image's own, so they can't replace `t3`, `ha`, `git`, `node`, `npm` or any other command the image provides.
 - `/data/options.json`: written by the Supervisor at each start, with your options, including the Claude token. The add-on reads its options from this file, and passes the token to T3 Code in its environment, so agents can read it with `env`.
-- `/data/outpost`: the add-on's own small state files. They record the names and icon it last applied (`names.json`), which email a T3 Connect request was made for, as a hash (`connect.json`), which options had a value at the last start (`options-seen.json`), and that the default access mode was set once (`runtime-mode-set`).
+- `/data/outpost`: the add-on's own small state files. They record the names and icon it last applied (`names.json`), which email a T3 Connect request was made for, as a hash (`connect.json`), and which options had a value at the last start (`options-seen.json`). On installs from a trial build there may also be an unused `runtime-mode-set`.
 - `/data/.config`, `/data/.cache` and `/data/.local`: the XDG directories, beside `/data/home` rather than inside it.
 
 Add-on backups include all of this: your T3 Code history, provider sign-ins, and the Claude token. Protect backups with encryption. A backup restores only into this same add-on.

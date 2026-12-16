@@ -8,7 +8,7 @@ A Home Assistant add-on that runs a [T3 Code](https://github.com/pingdotgg/t3cod
 - `/config` as the agents' project, with the Home Assistant `ha` CLI and Supervisor access
 - Claude Code and Codex installed and signed in from the T3 Code app, kept across restarts and updates
 - Optional long-lived Claude token instead of a full Claude sign-in
-- New threads start in Auto mode
+- New threads start in T3 Code's default mode, Full access: agents change your live configuration without asking unless you choose a stricter mode in the T3 Code app
 - Supports `amd64` and `aarch64`
 
 See [DOCS.md](DOCS.md) for setup, access routes and security notes.
