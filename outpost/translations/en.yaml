@@ -31,6 +31,14 @@ configuration:
       full claude.ai login, so it has no access to claude.ai connectors or
       Remote Control. Leave empty to sign in from T3 Code. Accepts a !secret
       reference.
+  import_terminal_addons:
+    name: Import from the terminal add-ons
+    description: >-
+      On start, copy Claude Code's /config session history and memory, and
+      Codex's sessions and memories, from this repository's Claude Code and
+      Codex terminal add-ons, once per add-on. Sign-ins are not copied. The
+      add-on makes a temporary backup of each, reads only those files and
+      deletes it. Files already here are never overwritten.
 network:
   3773/tcp: >-
     T3 Code server, plain HTTP. Answers only when the LAN access option is

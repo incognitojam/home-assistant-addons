@@ -71,6 +71,30 @@ Both install into the add-on's data and update themselves. Other T3 Code provide
 
 To sign a provider out, use **Sign out** on its card in **Settings → Providers**.
 
+## Coming from the terminal add-ons
+
+If you used this repository's **Claude Code** or **Codex for Home Assistant** terminal add-on, Outpost can copy your agents' history and memory over from it. The old add-on is left as it is and keeps running.
+
+What is copied:
+
+- **Claude Code**: what it kept for the `/config` project: session transcripts (with subagent transcripts and tool results) and its memory folder. Claude in Outpost uses that memory straight away. The transcripts are there for agents to read and in Claude Code's own session list, but they don't appear as T3 Code threads.
+- **Codex**: its sessions (`sessions` and `archived_sessions`) and its `memories` folder.
+
+What isn't copied: sign-ins (sign in again in **Settings → Providers**, or set the long-lived token option here again), settings and MCP servers, Claude's other projects and prompt history, Codex's `config.toml`, global `AGENTS.md`, prompt history and databases, and the installed agents and npm packages. `/config/CLAUDE.md` and `/config/AGENTS.md` are in `/config`, so Outpost's agents already read them.
+
+To copy, either:
+
+- turn on **Import from the terminal add-ons** and restart. The add-on imports from each terminal add-on once and records that in `/data/outpost/imports.json`, so later restarts skip it; or
+- run `outpost-import` in the add-on, for example by asking an agent in a T3 Code thread to run it. It always looks again, so run it if you kept using an old add-on after the first import. `outpost-import --dry-run` reports what it would copy without writing anything, and `--only claude` or `--only codex` limits it to one add-on.
+
+The log's `Import:` lines report how many files were copied and the names of memory files, never their contents.
+
+Nothing is overwritten. A file that is already here and identical is skipped. If a different file has the same name, Outpost keeps its own and saves the incoming one next to it with a `.from-claude_terminal` or `.from-codex_terminal` suffix. That usually happens to `MEMORY.md`; the log names it, so you can ask the agent to merge the two. Running the import again copies nothing new.
+
+How it works: Outpost asks the Supervisor for a partial backup of just that add-on, unencrypted and in Home Assistant's local backup storage. It reads only the files above from the backup's download, without storing the backup, and deletes the backup as soon as it is done, also when something fails. While it exists, usually for seconds to a few minutes, the backup shows in **Settings → System → Backups** with a name starting `outpost-import-tmp-`. A leftover one, for example from a restart during an import, is deleted at the next import. Only add-ons installed from this same repository are read.
+
+The backup holds the old add-on's whole data, including its Claude Code or Codex installation, so it needs some free disk space for a short time. The Supervisor refuses to make backups with less than 2 GB free, and then raises a repair about disk space. Outpost also stops if less than 256 MB would remain free in its own data.
+
 ## Long-lived Claude token
 
 A normal Claude sign-in also lets Claude use your [claude.ai connectors](https://code.claude.com/docs/en/mcp#use-mcp-servers-from-claude-ai), such as Gmail or Google Drive, and anyone who can use this T3 Code environment can use them through Claude. A token from [`claude setup-token`](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token) uses your subscription without that access. It can't fetch claude.ai connectors, start Remote Control sessions, or use other features that need a claude.ai login, such as `/schedule`. MCP servers you configure in the add-on still work. It needs a Pro, Max, Ultra, Team, or Enterprise plan and lasts one year.
@@ -126,7 +150,7 @@ Everything persists in the add-on's private storage, `/data`, and survives resta
 - `/data/home`: the home directory, with the Claude Code and Codex installations and their sign-ins (`.claude`, `.codex`).
 - `/data/npm`: global npm packages agents install, such as MCP servers. The image includes `npm`, `npx` and `sqlite3`. Commands installed here or in `/data/home/.local/bin` are found after the image's own, so they can't replace `t3`, `ha`, `git`, `node`, `npm` or any other command the image provides.
 - `/data/options.json`: written by the Supervisor at each start, with your options, including the Claude token. The add-on reads its options from this file, and passes the token to T3 Code in its environment, so agents can read it with `env`.
-- `/data/outpost`: the add-on's own small state files. They record the names and icon it last applied (`names.json`), which email a T3 Connect request was made for, as a hash (`connect.json`), and which options had a value at the last start (`options-seen.json`). On installs from a trial build there may also be an unused `runtime-mode-set`.
+- `/data/outpost`: the add-on's own small state files. They record the names and icon it last applied (`names.json`), which email a T3 Connect request was made for, as a hash (`connect.json`), and which options had a value at the last start (`options-seen.json`), and which terminal add-ons were imported from (`imports.json`). On installs from a trial build there may also be an unused `runtime-mode-set`.
 - `/data/.config`, `/data/.cache` and `/data/.local`: the XDG directories, beside `/data/home` rather than inside it.
 
 Add-on backups include all of this: your T3 Code history, provider sign-ins, and the Claude token. Protect backups with encryption. A backup restores only into this same add-on.
@@ -160,5 +184,7 @@ Check the log after each start. The add-on explains each of these:
 - `could not create a request`: the add-on couldn't reach T3's servers; it tries again on the next start.
 - `could not read the local settings` or `could not read the link status`: T3 Connect is left as it was; restart the add-on to try again.
 - `linked, but to the account of an earlier t3_connect_email`: the add-on stays on the first account. Deregister it there, then restart to request the new address.
+- `Import: the Supervisor did not create the backup`: the reason follows, for example another backup running or too little disk space. With the option on, the import tries again at the next start; or run `outpost-import`.
+- `Import: … not installed from this repository`: there is nothing to import from that add-on.
 
 For problems, use the [repository issue tracker](https://github.com/incognitojam/home-assistant-addons/issues), with logs that don't include codes, tokens or email addresses.

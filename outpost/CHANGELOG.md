@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+- Bring Claude Code's and Codex's history and memory over from this repository's Claude Code and Codex terminal add-ons: turn on **Import from the terminal add-ons**, or run `outpost-import` (`--dry-run` to see what it would copy). It copies Claude's `/config` session transcripts and memory, and Codex's sessions and memories, never sign-ins or settings, and never overwrites a file. It reads them through a temporary backup of just that add-on, which it deletes straight away; the old add-on keeps running. See "Coming from the terminal add-ons" in the documentation.
+
 ## 0.1.0
 
 First release of Outpost for T3 Code. Unofficial: not affiliated with, endorsed by or maintained by T3 Tools, Inc.

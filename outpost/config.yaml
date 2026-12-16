@@ -1,7 +1,7 @@
 ---
 name: "Outpost for T3 Code"
 description: "Runs a T3 Code server so Claude Code and Codex can work on your Home Assistant configuration. Unofficial: not affiliated with, endorsed by or maintained by T3 Tools, Inc."
-version: "0.1.0"
+version: "0.1.1"
 image: "ghcr.io/incognitojam/{arch}-outpost"
 slug: "outpost"
 init: false
@@ -40,11 +40,13 @@ options:
   t3_connect_email: ""
   lan_access: false
   claude_code_oauth_token: ""
+  import_terminal_addons: false
 schema:
   environment_name: str
   t3_connect_email: str
   lan_access: bool
   claude_code_oauth_token: password
+  import_terminal_addons: bool
 
 map:
   - type: homeassistant_config

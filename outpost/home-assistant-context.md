@@ -10,6 +10,7 @@ You are running inside Outpost, a Home Assistant add-on that runs a T3 Code serv
 - `python3` has only the standard library: no pip and no PyYAML. Use `jq` for JSON and `sqlite3` for SQLite.
 - `npm` and `npx` are available. Global npm packages (`npm install -g`), such as MCP servers, persist in `/data/npm`, which is on `PATH`.
 - A `/config/CLAUDE.md` or `/config/AGENTS.md` written for the separate Claude Code or Codex terminal add-ons may mention paths such as `/data/.codex` that do not exist here.
+- `outpost-import` copies Claude's `/config` sessions and memory and Codex's sessions and memories from this repository's Claude Code and Codex terminal add-ons, through a temporary backup it deletes again. `outpost-import --dry-run` only reports. Sign-ins are not copied. Files saved as `*.from-claude_terminal` or `*.from-codex_terminal` are incoming copies that clashed with an existing file; merge them only when the user asks.
 
 ## Reaching Home Assistant
 

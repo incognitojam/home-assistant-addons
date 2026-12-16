@@ -84,8 +84,10 @@ RUN set -eux; \
 COPY t3-wrapper.sh /usr/local/bin/t3
 COPY run.sh /run.sh
 COPY home-assistant-context.md /opt/home-assistant-context.md
-RUN chmod a+x /usr/local/bin/t3 /run.sh \
-    && chmod 644 /opt/home-assistant-context.md
+COPY outpost-import.sh /usr/local/bin/outpost-import
+COPY import-archive.py /opt/outpost/import-archive.py
+RUN chmod a+x /usr/local/bin/t3 /run.sh /usr/local/bin/outpost-import \
+    && chmod 644 /opt/home-assistant-context.md /opt/outpost/import-archive.py
 
 WORKDIR /config
 
