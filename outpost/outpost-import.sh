@@ -1,5 +1,7 @@
 #!/usr/bin/with-contenv bashio
 # shellcheck shell=bash
+# jq filters are single-quoted on purpose; '\\' is tr's backslash.
+# shellcheck disable=SC2016,SC1003
 #
 # outpost-import: bring agent memory and session history over from this
 # repository's Claude Code (claude_terminal) and Codex (codex_terminal)
@@ -9,34 +11,51 @@
 # asks the Supervisor for an unencrypted partial backup of just that add-on,
 # in local storage, streams the backup's download through
 # /opt/outpost/import-archive.py, which keeps only an allowlist, and deletes
-# the backup again on every path. Nothing passes through /config, /share or
-# /backup inside this add-on, and the archive is never stored here.
+# the backup again. Nothing passes through /config, /share or /backup inside
+# this add-on, and the archive is never stored here.
 #
 #   outpost-import [--dry-run] [--only claude|codex]
-#   outpost-import --startup     (run by the add-on when the option is on)
+#   outpost-import --startup   (at start with import_terminal_addons on)
+#   outpost-import --sweep     (at every other start)
+#
+# The temporary backup holds the old add-on's whole /data, sign-ins
+# included, so it must never be left behind. Its name is recorded in
+# /data/outpost/import-pending.json before it is requested, and its job id and
+# slug as soon as they are known; it is created as a background job so the
+# slug is known before it is finished. Every run, and every add-on start,
+# first sweeps: it waits for any recorded backup still being made, deletes
+# it, and deletes any backup whose name matches the generated pattern.
 #
 # --dry-run still makes (and deletes) the backup, since that is the only way
 # to read the source, but writes nothing and reports what it would import.
-# --startup skips sources already imported, as recorded in
-# /data/outpost/imports.json; a manual run always looks again (merging is
-# idempotent) and records its result too.
+# --startup handles each source once: a source imported, or absent, is
+# recorded in /data/outpost/imports.json and skipped quietly afterwards. A
+# manual run always looks again (merging is idempotent) and records too.
 
 set -o pipefail
 
 readonly SUPERVISOR="${SUPERVISOR_URL:-http://supervisor}"
 readonly STATE_DIR=/data/outpost
 readonly RECORD="${STATE_DIR}/imports.json"
+readonly PENDING="${STATE_DIR}/import-pending.json"
 readonly HOME_DIR=/data/home
 readonly ARCHIVE_READER=/opt/outpost/import-archive.py
-# Temporary backups are named with this prefix, so leftovers from an
-# interrupted run (the add-on stopped mid-import) are recognised and deleted.
+# Temporary backups are named "outpost-import-tmp-<source>-<12 hex digits>".
+# The sweep deletes only names that match this exactly.
 readonly BACKUP_PREFIX="outpost-import-tmp-"
+readonly BACKUP_NAME_RE='^outpost-import-tmp-(claude|codex)_terminal-[0-9a-f]{12}$'
 # Keep this much free in /data while writing imported files (the override is
 # for tests).
 readonly RESERVE_BYTES="${OUTPOST_IMPORT_RESERVE_BYTES:-$((256 * 1024 * 1024))}"
+# How long to wait for the Supervisor to finish starting (it refuses backups
+# until Home Assistant and the add-ons have started) and for a backup to be
+# made. The overrides are for tests.
+readonly RUNNING_WAIT="${OUTPOST_IMPORT_RUNNING_WAIT:-1800}"
+readonly BACKUP_WAIT="${OUTPOST_IMPORT_BACKUP_WAIT:-7200}"
+readonly POLL_MAX="${OUTPOST_IMPORT_POLL_MAX:-60}"
 
+MODE=import
 DRY_RUN=false
-STARTUP=false
 ONLY=""
 
 usage() {
@@ -46,7 +65,8 @@ usage() {
 while [ $# -gt 0 ]; do
     case "$1" in
         --dry-run) DRY_RUN=true ;;
-        --startup) STARTUP=true ;;
+        --startup) MODE=startup ;;
+        --sweep) MODE=sweep ;;
         --only)
             shift
             case "${1:-}" in
@@ -65,6 +85,14 @@ log_prefix="Import"
 info() { bashio::log.info "${log_prefix}: $*"; }
 warn() { bashio::log.warning "${log_prefix}: $*"; }
 error() { bashio::log.error "${log_prefix}: $*"; }
+debug() { bashio::log.debug "${log_prefix}: $*"; }
+
+# Text from outside (the Supervisor's messages, the archive reader's errors)
+# made safe for bashio's log, which interprets backslashes: control
+# characters and backslashes dropped, length capped.
+sanitize() {
+    printf '%s' "$1" | tr -d '\000-\037\177' | tr '\\' '?' | cut -c1-200
+}
 
 # Call the Supervisor API. $1 method, $2 path, $3 optional JSON body, $4
 # timeout. Sets API_DATA to the response's `data` on success. On failure, sets
@@ -90,69 +118,196 @@ api() {
     if [ "$(jq -r '.result // empty' <<< "$response" 2>/dev/null)" != "ok" ]; then
         API_ERROR=$(jq -r '.message // empty' <<< "$response" 2>/dev/null) || API_ERROR=""
         [ -n "$API_ERROR" ] || API_ERROR="unexpected answer from the Supervisor"
+        API_ERROR=$(sanitize "$API_ERROR")
         return 1
     fi
     API_DATA=$(jq -c '.data // {}' <<< "$response")
 }
 
-# Delete temporary backups this command made, by name. With an argument,
-# only that one; without, every leftover.
-delete_backups_named() {
-    local name="${1:-}" backups slug
-    api GET /backups || { warn "could not list backups to clean up: ${API_ERROR}"; return 1; }
+# Rewrite a JSON state file with a jq filter ($1 file, $2 filter, then jq
+# arguments). The file is created as {} when missing or unreadable.
+update_json() {
+    local file="$1" filter="$2" tmp
+    shift 2
+    tmp=$(mktemp "${file}.XXXXXX") || return 1
+    if ! { jq "$@" "$filter" "$file" 2>/dev/null || jq -n "$@" "{} | ${filter}"; } > "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    mv "$tmp" "$file" || { rm -f "$tmp"; return 1; }
+}
+
+pending_set() {
+    update_json "$PENDING" '.[$name] = {job: $job, slug: $slug}' \
+        --arg name "$1" --arg job "${2:-}" --arg slug "${3:-}"
+}
+
+pending_remove() {
+    update_json "$PENDING" 'del(.[$name])' --arg name "$1"
+    if [ "$(jq 'length' "$PENDING" 2>/dev/null)" = "0" ]; then
+        rm -f "$PENDING"
+    fi
+}
+
+# Delete a backup by slug; a backup that no longer exists counts as deleted.
+delete_backup() {
+    api DELETE "/backups/$1" && return 0
+    [[ "$API_ERROR" == *"does not exist"* ]]
+}
+
+# Wait for a backup job to finish. Sets JOB_SLUG (the backup's slug, once
+# known) and JOB_ERROR. Returns 0 when it finished, 1 on timeout or when the
+# job can't be read (2 if it no longer exists).
+wait_for_job() {
+    local job="$1" limit="$2" waited=0 delay=2 done_
+    JOB_SLUG=""
+    JOB_ERROR=""
+    while true; do
+        if api GET "/jobs/${job}"; then
+            JOB_SLUG=$(jq -r '.reference // empty' <<< "$API_DATA")
+            done_=$(jq -r '.done // false' <<< "$API_DATA")
+            if [ "$done_" = "true" ]; then
+                JOB_ERROR=$(sanitize "$(jq -r '[.errors[]? | (.message // "unknown error")] | join("; ")' <<< "$API_DATA")")
+                return 0
+            fi
+        elif [[ "$API_ERROR" == *"does not exist"* ]]; then
+            return 2
+        fi
+        [ "$waited" -ge "$limit" ] && return 1
+        sleep "$delay"
+        waited=$((waited + delay))
+        delay=$((delay * 2 > POLL_MAX ? POLL_MAX : delay * 2))
+    done
+}
+
+# Delete every temporary backup this command made: recorded ones (waiting
+# for those still being made) and any whose name matches the generated
+# pattern. Quiet when there is nothing to delete.
+sweep() {
+    local names name job slug status backups
+    if [ -f "$PENDING" ]; then
+        names=$(jq -r 'keys[]' "$PENDING" 2>/dev/null) || names=""
+        while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            job=$(jq -r --arg n "$name" '.[$n].job // empty' "$PENDING")
+            slug=$(jq -r --arg n "$name" '.[$n].slug // empty' "$PENDING")
+            if [ -n "$job" ]; then
+                status=0
+                wait_for_job "$job" "$BACKUP_WAIT" || status=$?
+                if [ "$status" -eq 1 ]; then
+                    warn "a temporary backup is still being made; it is deleted at the next start"
+                    continue
+                fi
+                [ -n "$JOB_SLUG" ] && slug="$JOB_SLUG"
+            fi
+            if [ -n "$slug" ]; then
+                if delete_backup "$slug"; then
+                    info "deleted temporary backup ${slug} left by an interrupted import"
+                    pending_remove "$name"
+                else
+                    warn "could not delete temporary backup ${slug}: ${API_ERROR}. Delete it in Settings → System → Backups"
+                fi
+            fi
+            # Without a slug, the name sweep below finds it, if it exists.
+        done <<< "$names"
+    fi
+
+    if ! api GET /backups; then
+        debug "could not list backups to sweep: ${API_ERROR}"
+        return 1
+    fi
     backups="$API_DATA"
-    while IFS= read -r slug; do
+    while IFS=$'\t' read -r slug name; do
         [ -n "$slug" ] || continue
-        if api DELETE "/backups/${slug}"; then
-            info "deleted temporary backup ${slug}"
+        if delete_backup "$slug"; then
+            info "deleted temporary backup ${slug} left by an interrupted import"
         else
             warn "could not delete temporary backup ${slug}: ${API_ERROR}. Delete it in Settings → System → Backups"
+            continue
         fi
-    done < <(jq -r --arg prefix "$BACKUP_PREFIX" --arg name "$name" \
-        '.backups[] | select(if $name == "" then (.name | startswith($prefix)) else .name == $name end) | .slug' <<< "$backups")
+        [ -f "$PENDING" ] && pending_remove "$name"
+    done < <(jq -r --arg re "$BACKUP_NAME_RE" \
+        '.backups[]? | select((.name // "") | test($re)) | [.slug, .name] | @tsv' <<< "$backups")
+    # Records whose backup never appeared (refused, or failed and removed by
+    # the Supervisor) are done with once no such backup is listed.
+    if [ -f "$PENDING" ]; then
+        while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            job=$(jq -r --arg n "$name" '.[$n].job // empty' "$PENDING")
+            if [ -z "$job" ] || { wait_for_job "$job" 0; [ $? -ne 1 ]; }; then
+                jq -e --arg n "$name" '[.backups[]?.name] | index($n)' <<< "$backups" >/dev/null \
+                    || pending_remove "$name"
+            fi
+        done < <(jq -r 'keys[]' "$PENDING" 2>/dev/null)
+    fi
+    return 0
 }
 
 record_import() {
-    local source="$1" summary="$2" tmp
+    local source="$1" summary="$2"
     [ "$DRY_RUN" = "true" ] && return 0
-    tmp=$(mktemp "${RECORD}.XXXXXX") || return 0
-    if ! jq --arg source "$source" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson summary "$summary" \
-        '.[$source] = {at: $at, files: $summary.files, new: $summary.new, renamed: $summary.renamed}' \
-        "$RECORD" > "$tmp" 2>/dev/null; then
-        jq -n --arg source "$source" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson summary "$summary" \
-            '{($source): {at: $at, files: $summary.files, new: $summary.new, renamed: $summary.renamed}}' > "$tmp"
-    fi
-    mv "$tmp" "$RECORD" || rm -f "$tmp"
+    update_json "$RECORD" '.[$source] = ({at: $at} + $summary)' \
+        --arg source "$source" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson summary "$summary" || true
 }
 
 human_size() {
     numfmt --to=iec --suffix=B "${1:-0}" 2>/dev/null || echo "${1:-0} bytes"
 }
 
+# The Supervisor makes backups only once Home Assistant and the add-ons have
+# started (state "running"); at boot this add-on starts before that. Wait,
+# with growing pauses, saying so once.
+wait_until_running() {
+    local waited=0 delay=5 state said=false
+    while true; do
+        state=""
+        api GET /info && state=$(jq -r '.state // empty' <<< "$API_DATA")
+        [ "$state" = "running" ] && return 0
+        if [ "$said" = "false" ]; then
+            info "waiting for Home Assistant to finish starting before making a backup"
+            said=true
+        fi
+        [ "$waited" -ge "$RUNNING_WAIT" ] && return 1
+        sleep "$delay"
+        waited=$((waited + delay))
+        delay=$((delay * 2 > POLL_MAX ? POLL_MAX : delay * 2))
+    done
+}
+
 # Import from one source add-on. Runs in a subshell, so its EXIT trap deletes
 # the backup and the staging directory however it ends.
 import_one() (
     local kind="$1" slug="$2" short="$3"
-    local name stage="" backup="" created backup_info protected size status summary errfile
+    local name stage="" errfile="" job="" backup="" finished=false signaled=false uncertain=false
+    local backup_info protected size status summary deadline
     name="${BACKUP_PREFIX}${short}-$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 
     # shellcheck disable=SC2329 # run by the EXIT trap
     cleanup() {
-        if [ -n "$backup" ]; then
-            if api DELETE "/backups/${backup}"; then
+        if [ "$finished" = "true" ] && [ -n "$backup" ]; then
+            if delete_backup "$backup"; then
                 info "deleted the temporary backup of ${slug}"
+                pending_remove "$name"
             else
-                warn "could not delete the temporary backup ${backup} of ${slug}: ${API_ERROR}. It is deleted at the next import, or delete it in Settings → System → Backups"
+                warn "could not delete the temporary backup ${backup} of ${slug}: ${API_ERROR}. It is deleted at the next start, or delete it in Settings → System → Backups"
             fi
-        elif [ -n "$name" ]; then
-            # The request may have created a backup after all (a timeout).
-            delete_backups_named "$name" >/dev/null 2>&1 || true
+        elif [ -n "$job" ] && [ "$signaled" = "false" ]; then
+            # Still being made: the sweep waits for it, then deletes it.
+            info "the temporary backup of ${slug} is still being made; it is deleted as soon as it is finished"
+            /usr/local/bin/outpost-import --sweep &
+        elif [ -n "$job" ] || [ "$uncertain" = "true" ]; then
+            # Interrupted, or the request's answer was lost: the record stays
+            # for the sweep at the next start.
+            info "the temporary backup of ${slug}, if it was made, is deleted at the next start"
+        else
+            # Never requested, or refused: nothing to wait for.
+            pending_remove "$name"
         fi
         [ -n "$stage" ] && rm -rf "$stage"
-        [ -n "${errfile:-}" ] && rm -f "$errfile"
+        [ -n "$errfile" ] && rm -f "$errfile"
     }
     trap cleanup EXIT
-    trap 'exit 130' INT TERM
+    trap 'signaled=true; exit 130' INT TERM
 
     local free
     free=$(df -B1 --output=avail /data | tail -n 1 | tr -d ' ')
@@ -161,15 +316,55 @@ import_one() (
         exit 4
     fi
 
-    info "asking the Supervisor for a partial backup of ${slug} only (unencrypted, local storage). The add-on keeps running; this can take a few minutes"
-    if ! api POST /backups/new/partial \
-        "$(jq -nc --arg name "$name" --arg slug "$slug" \
-            '{name: $name, addons: [$slug], homeassistant: false, compressed: true, location: null}')" 3600; then
+    deadline=$((SECONDS + RUNNING_WAIT))
+    while true; do
+        if ! wait_until_running; then
+            error "Home Assistant has not finished starting, so the Supervisor makes no backups yet; nothing was imported from ${slug}"
+            exit 1
+        fi
+        info "asking the Supervisor for a partial backup of ${slug} only (unencrypted, local storage). The add-on keeps running; this can take a few minutes"
+        # Recorded before the request, so the sweep can find it whatever
+        # happens next.
+        pending_set "$name"
+        if api POST /backups/new/partial \
+            "$(jq -nc --arg name "$name" --arg slug "$slug" \
+                '{name: $name, addons: [$slug], homeassistant: false, compressed: true, location: null, background: true}')" 120; then
+            break
+        fi
+        # A Supervisor that isn't running (yet, or frozen for another backup)
+        # refuses with "system is not running"; that passes.
+        if [[ "$API_ERROR" == "the Supervisor could not be reached"* ]]; then
+            # The backup may have been started anyway.
+            uncertain=true
+        elif [[ "$API_ERROR" == *"system is not running"* ]] && [ "$SECONDS" -lt "$deadline" ]; then
+            debug "the Supervisor is not ready (${API_ERROR}); trying again"
+            sleep 10
+            continue
+        fi
         error "the Supervisor did not create the backup of ${slug}: ${API_ERROR}"
         exit 1
+    done
+    job=$(jq -r '.job_id // empty' <<< "$API_DATA")
+    backup=$(jq -r '.slug // empty' <<< "$API_DATA")
+    pending_set "$name" "$job" "$backup"
+    if [ -n "$backup" ]; then
+        # Answered with a slug: already finished.
+        finished=true
+    elif [ -n "$job" ]; then
+        status=0
+        wait_for_job "$job" "$BACKUP_WAIT" || status=$?
+        [ -n "$JOB_SLUG" ] && backup="$JOB_SLUG" && pending_set "$name" "$job" "$backup"
+        if [ "$status" -ne 0 ]; then
+            error "the backup of ${slug} did not finish in time; nothing was imported"
+            [ "$status" -eq 2 ] && finished=true
+            exit 1
+        fi
+        finished=true
+        if [ -n "$JOB_ERROR" ]; then
+            error "the Supervisor could not make the backup of ${slug}: ${JOB_ERROR}"
+            exit 1
+        fi
     fi
-    created="$API_DATA"
-    backup=$(jq -r '.slug // empty' <<< "$created")
     if [ -z "$backup" ]; then
         error "the Supervisor did not return the backup of ${slug}"
         exit 1
@@ -200,68 +395,94 @@ import_one() (
     [ "$DRY_RUN" = "true" ] && reader_args+=(--dry-run)
 
     status=0
-    summary=$(curl -sS -f -m 3600 -H @- "${SUPERVISOR}/backups/${backup}/download" \
+    summary=$(curl -sS -f -m "$BACKUP_WAIT" -H @- "${SUPERVISOR}/backups/${backup}/download" \
         2>/dev/null <<< "Authorization: Bearer ${SUPERVISOR_TOKEN:-}" \
         | python3 -I "$ARCHIVE_READER" "${reader_args[@]}" 2>"$errfile") || status=$?
     if [ "$status" -ne 0 ]; then
         case "$status" in
             3) error "the backup of ${slug} is encrypted, so it can't be read; nothing was imported" ;;
-            4) error "not enough free space in /data to import from ${slug} (keeping $(human_size "$RESERVE_BYTES") free); the files read so far were discarded" ;;
-            *) error "could not import from ${slug}: $(head -c 200 "$errfile" | tr -d '\n')" ;;
+            4) error "not enough free space in /data to import from ${slug} (keeping $(human_size "$RESERVE_BYTES") free); nothing was imported" ;;
+            *) error "could not import from ${slug}: $(sanitize "$(cat "$errfile")")" ;;
         esac
         exit "$status"
     fi
 
-    report "$kind" "$slug" "$summary"
+    report "$slug" "$summary"
     record_import "$short" "$summary"
 )
 
 report() {
-    local kind="$1" slug="$2" summary="$3" files new identical renamed blocked rejected withheld bytes memory renamed_memory
+    local slug="$1" summary="$2" files new identical updated renamed blocked rejected withheld bytes memory renamed_memory
     files=$(jq -r .files <<< "$summary")
     new=$(jq -r .new <<< "$summary")
     identical=$(jq -r .identical <<< "$summary")
+    updated=$(jq -r .updated <<< "$summary")
     renamed=$(jq -r .renamed <<< "$summary")
     blocked=$(jq -r .blocked <<< "$summary")
     rejected=$(jq -r .rejected <<< "$summary")
     withheld=$(jq -r .withheld <<< "$summary")
     bytes=$(jq -r .bytes <<< "$summary")
-    memory=$(jq -r '.memory | join(", ")' <<< "$summary")
-    renamed_memory=$(jq -r '.renamed_memory | join(", ")' <<< "$summary")
+    # The reader already sanitised these; sanitise again in case.
+    memory=$(sanitize "$(jq -r '.memory | join(", ")' <<< "$summary")")
+    renamed_memory=$(sanitize "$(jq -r '.renamed_memory | join(", ")' <<< "$summary")")
 
     local suffix=".from-${slug#*_}" verb="imported" were="were"
     [ "$DRY_RUN" = "true" ] && verb="would import" && were="would be"
     if [ "$files" -eq 0 ]; then
         info "${slug}: nothing to import (no session history or memory for /config)"
     else
-        info "${slug}: ${verb} ${new} new file(s) and ${renamed} renamed copie(s), $(human_size "$bytes"); ${identical} ${were} already here"
+        info "${slug}: ${verb} ${new} new file(s), ${updated} updated and ${renamed} copie(s), $(human_size "$bytes"); ${identical} ${were} already here"
+    fi
+    if [ "$updated" -gt 0 ]; then
+        info "${slug}: ${updated} transcript(s) here ${were} the start of a longer one from ${slug} and ${were} replaced by it"
     fi
     if [ "$renamed" -gt 0 ]; then
-        info "${slug}: ${renamed} file(s) ${were} saved alongside a different file of the same name, with the suffix ${suffix}"
+        info "${slug}: ${renamed} file(s) ${were} saved next to a different file of the same name, with the suffix ${suffix}"
     fi
     [ -n "$memory" ] && info "${slug}: memory files: ${memory}"
     if [ -n "$renamed_memory" ]; then
         warn "${slug}: memory files that clashed with Outpost's own were saved alongside, not merged: ${renamed_memory}. Ask the agent to merge them"
     fi
-    [ "$blocked" -gt 0 ] && warn "${slug}: ${blocked} file(s) could not be placed (a file or link is in the way, or too many copies)"
+    [ "$blocked" -gt 0 ] && warn "${slug}: ${blocked} file(s) could not be placed (a link or folder is in the way)"
     [ "$rejected" -gt 0 ] && warn "${slug}: ignored ${rejected} unsafe archive entr(y/ies) (links, devices or paths leaving the folder)"
     [ "$withheld" -gt 0 ] && info "${slug}: left out ${withheld} sign-in or configuration file(s)"
     return 0
 }
 
 main() {
-    local self prefix installed any=false failed=false
+    local self prefix installed kind short slug any=false failed=false todo=()
     if ! mkdir -p "$STATE_DIR" || ! chmod 700 "$STATE_DIR"; then
         error "cannot use ${STATE_DIR}"
         exit 1
     fi
-    exec 9> "${STATE_DIR}/import.lock"
-    if ! flock -n 9; then
+    # Lock the state directory itself, so no lock file is left behind. A
+    # sweep started by an import waits for that import to finish.
+    exec 9< "$STATE_DIR"
+    if [ "$MODE" = "sweep" ]; then
+        flock -w 600 9 || exit 0
+    elif ! flock -n 9; then
+        [ "$MODE" = "startup" ] && exit 0
         error "another import is running"
         exit 1
     fi
     # Staging directories of an interrupted run.
     rm -rf "${STATE_DIR}"/import-claude_terminal.* "${STATE_DIR}"/import-codex_terminal.* "${STATE_DIR}"/import-error.*
+
+    if [ "$MODE" != "import" ]; then
+        sweep || true
+        [ "$MODE" = "sweep" ] && exit 0
+    fi
+
+    for kind in claude codex; do
+        [ -n "$ONLY" ] && [ "$ONLY" != "$kind" ] && continue
+        short="${kind}_terminal"
+        if [ "$MODE" = "startup" ] && jq -e --arg s "$short" 'has($s)' "$RECORD" >/dev/null 2>&1; then
+            debug "${short}: already handled on $(jq -r --arg s "$short" '.[$s].at' "$RECORD"); run outpost-import to look again"
+            continue
+        fi
+        todo+=("$kind")
+    done
+    [ "${#todo[@]}" -eq 0 ] && exit 0
 
     if ! api GET /addons/self/info; then
         error "the Supervisor is unreachable or refused the request (${API_ERROR}); nothing was imported"
@@ -280,21 +501,17 @@ main() {
         exit 1
     fi
     installed="$API_DATA"
+    if [ "$MODE" = "import" ]; then
+        sweep || true
+    fi
 
-    # Leftover temporary backups from an interrupted run.
-    delete_backups_named || true
-
-    local kind short slug
-    for kind in claude codex; do
-        [ -n "$ONLY" ] && [ "$ONLY" != "$kind" ] && continue
+    for kind in "${todo[@]}"; do
         short="${kind}_terminal"
         slug="${prefix}_${short}"
         if ! jq -e --arg slug "$slug" '[.addons[]?.slug] | index($slug)' <<< "$installed" >/dev/null; then
             info "${short}: not installed from this repository, nothing to import"
-            continue
-        fi
-        if [ "$STARTUP" = "true" ] && jq -e --arg s "$short" 'has($s)' "$RECORD" >/dev/null 2>&1; then
-            info "${slug}: already imported on $(jq -r --arg s "$short" '.[$s].at' "$RECORD"); run outpost-import to look again"
+            [ "$DRY_RUN" = "true" ] || update_json "$RECORD" '.[$source] = {at: $at, absent: true}' \
+                --arg source "$short" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" || true
             continue
         fi
         any=true
@@ -302,7 +519,7 @@ main() {
     done
 
     if [ "$failed" = "true" ]; then
-        [ "$STARTUP" = "true" ] && warn "the import tries again at the next start"
+        [ "$MODE" = "startup" ] && warn "the import tries again at the next start"
         exit 1
     fi
     [ "$any" = "true" ] && [ "$DRY_RUN" != "true" ] \

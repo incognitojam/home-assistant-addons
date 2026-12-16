@@ -3,16 +3,23 @@
 allowlist of it into Outpost's home.
 
 Used by outpost-import. The backup is read as a stream and never stored:
-a Supervisor backup is an uncompressed tar holding `./backup.json` and one
-`./<app slug>.tar.gz` per app, whose members are `./addon.json` and the
-app's /data under `data/`. Only regular files under the allowlisted
-directories are written, into a staging directory, then moved into place
-without ever replacing an existing file.
+a Supervisor backup is an uncompressed tar holding one `<app slug>.tar.gz`
+per app (securetar writes the name without "./"), possibly
+`supervisor.tar.gz`, and `./backup.json`, written last. Each app's tar.gz
+holds `./addon.json` and the app's /data under `data/`. Only regular files
+under the allowlisted directories are written, into a staging directory,
+then moved into place.
+
+Merging never replaces a file, with one exception: a `.jsonl` transcript
+here that is a byte-for-byte prefix of the incoming one is the same session,
+only shorter, and is replaced by the incoming one ("updated"). A different
+file of the same name is kept, and the incoming one is saved next to it as
+`<name>.from-<source>`, one such copy per source, replaced when it differs.
 
 The archive is untrusted: absolute names, `..`, links, devices and anything
 but regular files and directories are rejected. Nothing read from the
-archive (file contents, or names outside the memory directories) is printed;
-the summary on stdout is counts, sizes and memory file names.
+archive is printed except memory file names, sanitised; the summary on
+stdout is counts, sizes and those names.
 
 Exit codes: 0 done (summary JSON on stdout), 2 the app is not in the backup,
 3 the backup is encrypted, 4 not enough free space, 1 anything else.
@@ -29,7 +36,8 @@ import tarfile
 # Where each source keeps what we import, inside the app's /data, and where
 # it goes under Outpost's home (/data/home). claude-terminal runs Claude with
 # HOME=/data/home; codex-terminal sets CODEX_HOME=/data/.codex. Outpost runs
-# both with HOME=/data/home and default config directories.
+# both with HOME=/data/home and default config directories. This location
+# allowlist is what keeps sign-ins out; the denylist below is a second check.
 ALLOWLISTS = {
     "claude": [
         # Transcripts, subagent transcripts, tool results and auto memory of
@@ -43,18 +51,16 @@ ALLOWLISTS = {
     ],
 }
 
-# Never imported, even inside an allowlisted directory: sign-in state and
-# configuration that can hold keys.
-DENIED_NAMES = {
-    ".credentials.json",
-    ".claude.json",
-    "auth.json",
-    "config.toml",
-    "settings.json",
-    "settings.local.json",
-    ".env",
-}
-DENIED_SUFFIXES = (".pem", ".key")
+# Never imported, even inside an allowlisted directory, compared in lower
+# case: these names and anything starting with them (auth.json.bak,
+# .env.local), and these suffixes.
+DENIED_PREFIXES = (
+    ".credentials.json", "credentials.json", ".claude.json", "auth.json",
+    "config.toml", "settings.json", "settings.local.json",
+    ".env", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+)
+DENIED_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore")
 
 # Directories whose file names may be logged.
 MEMORY_DIRS = (".claude/projects/-config/memory/", ".codex/memories/")
@@ -62,6 +68,8 @@ MEMORY_DIRS = (".claude/projects/-config/memory/", ".codex/memories/")
 SECURETAR_MAGIC = b"SecureTar"
 GZIP_MAGIC = b"\x1f\x8b"
 CHUNK = 1024 * 1024
+# Modification times outside this range are not applied.
+MAX_MTIME = 4102444800  # 2100-01-01
 
 
 class Fail(Exception):
@@ -82,26 +90,42 @@ def split_name(name):
 
 
 def map_member(parts, allowlist):
-    """Map archive components to a path relative to the home, or None."""
+    """Map archive components to (path relative to the home, is the
+    allowlisted directory itself), or None."""
     for source, target in allowlist:
         source_parts = source.split("/")
         n = len(source_parts)
         if parts[:n] == source_parts:
             rest = parts[n:]
-            return "/".join(target.split("/") + rest) if rest else target
+            return "/".join(target.split("/") + rest), not rest
     return None
 
 
 def is_denied(rel):
-    base = rel.rsplit("/", 1)[-1]
-    return base in DENIED_NAMES or base.lower().endswith(DENIED_SUFFIXES)
+    base = rel.rsplit("/", 1)[-1].lower()
+    return base.startswith(DENIED_PREFIXES) or base.endswith(DENIED_SUFFIXES)
 
 
-def file_hash(path):
+def printable(text, limit=80):
+    """An archive-derived string made safe for a log line."""
+    text = "".join(c if c.isprintable() and c != "\\" else "?" for c in text)
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def hash_file(path, limit=None):
     h = hashlib.sha256()
-    with open(path, "rb") as f:
-        while chunk := f.read(CHUNK):
+    remaining = limit
+    with open(path, "rb", buffering=0) as f:
+        while True:
+            size = CHUNK if remaining is None else min(CHUNK, remaining)
+            if size == 0:
+                break
+            chunk = f.read(size)
+            if not chunk:
+                break
             h.update(chunk)
+            if remaining is not None:
+                remaining -= len(chunk)
     return h.hexdigest()
 
 
@@ -110,16 +134,18 @@ def free_bytes(path):
     return st.f_bavail * st.f_frsize
 
 
-def is_plain_file(path):
+def plain_size(path):
+    """The size of a regular file (not a link), else None."""
     try:
-        return stat.S_ISREG(os.lstat(path).st_mode)
+        st = os.lstat(path)
     except FileNotFoundError:
-        return False
+        return None
+    return st.st_size if stat.S_ISREG(st.st_mode) else None
 
 
-def safe_parent(home, rel):
-    """Create the parent directories of home/rel, refusing symlinks or files
-    on the way. Returns the absolute path, or None."""
+def safe_parent(home, rel, create):
+    """Check (and with create, make) the parent directories of home/rel,
+    refusing links or files on the way. Returns the absolute path, or None."""
     parts = rel.split("/")
     current = home
     for part in parts[:-1]:
@@ -127,76 +153,130 @@ def safe_parent(home, rel):
         try:
             mode = os.lstat(current).st_mode
         except FileNotFoundError:
+            if not create:
+                # Everything below would be created.
+                break
             os.mkdir(current, 0o700)
             continue
         if not stat.S_ISDIR(mode):
             return None
-    return os.path.join(current, parts[-1])
+    return os.path.join(home, rel)
 
 
-def place(home, rel, staged, label, dry_run, incoming_hash):
+def transcript_prefix(path, rel, incoming_size):
+    """For a .jsonl transcript here that is shorter than the incoming one,
+    its size, to compare against the incoming file's first bytes."""
+    if not rel.endswith(".jsonl"):
+        return None
+    size = plain_size(path)
+    if size is None or size >= incoming_size:
+        return None
+    return size
+
+
+def place(home, rel, item, label, dry_run):
     """Put one file in place. Returns (outcome, final relative path)."""
-    target = safe_parent(home, rel) if not dry_run else os.path.join(home, rel)
+    target = safe_parent(home, rel, create=not dry_run)
     if target is None:
         return "blocked", rel
-    candidates = [rel] + [f"{rel}.from-{label}"] + [f"{rel}.from-{label}-{i}" for i in range(2, 100)]
-    for candidate in candidates:
-        path = os.path.join(home, candidate)
-        if not os.path.lexists(path):
-            if not dry_run:
+    staged = item["staged"]
+
+    size = plain_size(target)
+    if not os.path.lexists(target):
+        if not dry_run:
+            try:
                 # link() never replaces an existing file.
-                try:
-                    os.link(staged, path)
-                except FileExistsError:
-                    continue
+                os.link(staged, target)
                 os.unlink(staged)
-            return ("new" if candidate == rel else "renamed"), candidate
-        if is_plain_file(path) and file_hash(path) == incoming_hash:
-            return "identical", candidate
-    return "blocked", rel
+            except FileExistsError:
+                return "blocked", rel
+        return "new", rel
+    if size is not None:
+        if size == item["size"] and hash_file(target) == item["hash"]:
+            return "identical", rel
+        prefix = item.get("prefix")
+        if prefix and prefix[0] == size and hash_file(target, size) == prefix[1]:
+            # The same session, continued in the old add-on: the one
+            # exception to never overwriting.
+            if not dry_run:
+                os.replace(staged, target)
+            return "updated", rel
+
+    copy = f"{rel}.from-{label}"
+    copy_path = os.path.join(home, copy)
+    copy_size = plain_size(copy_path)
+    if os.path.lexists(copy_path) and copy_size is None:
+        return "blocked", rel
+    if copy_size == item["size"] and hash_file(copy_path) == item["hash"]:
+        return "identical", copy
+    if not dry_run:
+        # The one copy per source is ours, so a changed one is replaced.
+        os.replace(staged, copy_path)
+    return "renamed", copy
 
 
 def read_inner(inner, allowlist, stage, home, dry_run, reserve, summary):
-    """Stage the allowlisted files of the app's inner tar. Returns a list of
-    (relative path, staged path or None, sha256)."""
+    """Stage the allowlisted files of the app's inner tar. Returns
+    {relative path: item}."""
     staged = {}
+    counter = 0
     for member in inner:
         parts = split_name(member.name)
         if parts is None:
             # Unsafe names are rejected wherever they are.
             summary["rejected"] += 1
             continue
-        rel = map_member(parts, allowlist)
-        if rel is None:
+        mapped = map_member(parts, allowlist)
+        if mapped is None:
             continue
+        rel, is_root = mapped
         if member.isdir():
             continue
-        if not member.isreg():
+        if not member.isreg() or is_root:
             summary["rejected"] += 1
             continue
         if is_denied(rel):
             summary["withheld"] += 1
             continue
+
+        # Hash the incoming file's first bytes too, when a shorter transcript
+        # of the same name is here, to tell whether it was continued.
+        prefix_len = transcript_prefix(os.path.join(home, rel), rel, member.size)
+        prefix_hash = hashlib.sha256() if prefix_len else None
+        seen = 0
         source = inner.extractfile(member)
         h = hashlib.sha256()
+        out = None
         staged_path = None
-        if dry_run:
-            while chunk := source.read(CHUNK):
-                h.update(chunk)
-        else:
+        if not dry_run:
             if free_bytes(stage) < member.size + reserve:
                 raise Fail(4, "not enough free space in /data")
-            staged_path = os.path.join(stage, f"{len(staged):08d}")
+            counter += 1
+            staged_path = os.path.join(stage, f"{counter:08d}")
             fd = os.open(staged_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(fd, "wb") as out:
-                while chunk := source.read(CHUNK):
-                    h.update(chunk)
+            out = os.fdopen(fd, "wb")
+        try:
+            while chunk := source.read(CHUNK):
+                h.update(chunk)
+                if prefix_hash is not None and seen < prefix_len:
+                    prefix_hash.update(chunk[: prefix_len - seen])
+                seen += len(chunk)
+                if out:
                     out.write(chunk)
-            os.utime(staged_path, (member.mtime, member.mtime))
-        if rel in staged and staged[rel][0]:
+        finally:
+            if out:
+                out.close()
+        if staged_path:
+            mtime = member.mtime
+            if isinstance(mtime, (int, float)) and 0 <= mtime <= MAX_MTIME:
+                os.utime(staged_path, (mtime, mtime))
+        if rel in staged and staged[rel]["staged"]:
             # A repeated name: the later copy wins, as when tar extracts.
-            os.unlink(staged[rel][0])
-        staged[rel] = (staged_path, h.hexdigest(), member.size)
+            os.unlink(staged[rel]["staged"])
+        staged[rel] = {
+            "staged": staged_path, "hash": h.hexdigest(), "size": seen,
+            "prefix": (prefix_len, prefix_hash.hexdigest()) if prefix_hash else None,
+        }
     return staged
 
 
@@ -204,7 +284,7 @@ def run(args):
     allowlist = ALLOWLISTS[args.kind]
     home = os.path.realpath(args.home)
     summary = {
-        "files": 0, "bytes": 0, "new": 0, "identical": 0, "renamed": 0,
+        "files": 0, "bytes": 0, "new": 0, "identical": 0, "updated": 0, "renamed": 0,
         "blocked": 0, "rejected": 0, "withheld": 0, "memory": [], "renamed_memory": [],
     }
     wanted = {f"{args.app}.tar.gz": "gz", f"{args.app}.tar": ""}
@@ -238,16 +318,17 @@ def run(args):
         raise Fail(1, "the backup is incomplete")
 
     for rel in sorted(staged):
-        staged_path, digest, size = staged[rel]
-        outcome, final = place(home, rel, staged_path, args.label, args.dry_run, digest)
+        item = staged[rel]
+        outcome, final = place(home, rel, item, args.label, args.dry_run)
         summary[outcome] += 1
         summary["files"] += 1
-        if outcome in ("new", "renamed"):
-            summary["bytes"] += size
-        if final.startswith(MEMORY_DIRS) and outcome in ("new", "renamed"):
-            summary["memory"].append(final.rsplit("/", 1)[-1])
-            if outcome == "renamed":
-                summary["renamed_memory"].append(final.rsplit("/", 1)[-1])
+        if outcome in ("new", "updated", "renamed"):
+            summary["bytes"] += item["size"]
+            if final.startswith(MEMORY_DIRS):
+                name = printable(final.rsplit("/", 1)[-1])
+                summary["memory"].append(name)
+                if outcome == "renamed":
+                    summary["renamed_memory"].append(name)
     print(json.dumps(summary))
 
 
@@ -266,7 +347,7 @@ def main():
     except Fail as err:
         print(err.message, file=sys.stderr)
         return err.code
-    except (tarfile.TarError, EOFError, OSError, ValueError) as err:
+    except (tarfile.TarError, EOFError, OSError, ValueError, OverflowError) as err:
         # The exception's class only: its text could quote archive names.
         print(f"could not read the backup ({type(err).__name__})", file=sys.stderr)
         return 1

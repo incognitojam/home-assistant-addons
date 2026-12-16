@@ -135,7 +135,7 @@ jobs:
       # serving backups in the Supervisor's layout.
       - name: Test Outpost import from the terminal add-ons
         if: inputs.addon == 'outpost'
-        timeout-minutes: 6
+        timeout-minutes: 12
         env:
           IMAGE: local/outpost:${{ matrix.arch }}
         run: outpost/tests/import.sh

@@ -37,8 +37,9 @@ configuration:
       On start, copy Claude Code's /config session history and memory, and
       Codex's sessions and memories, from this repository's Claude Code and
       Codex terminal add-ons, once per add-on. Sign-ins are not copied. The
-      add-on makes a temporary backup of each, reads only those files and
-      deletes it. Files already here are never overwritten.
+      add-on makes a temporary backup of each, which briefly holds the old
+      add-on's sign-ins unencrypted, reads only those files and deletes it.
+      Files already here are kept. To import again later, run outpost-import.
 network:
   3773/tcp: >-
     T3 Code server, plain HTTP. Answers only when the LAN access option is

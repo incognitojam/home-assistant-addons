@@ -675,17 +675,21 @@ print_pairing_code() {
     bashio::log.warning "Could not create a pairing code; restart the add-on to try again"
 }
 
-# With import_terminal_addons on, import session history and memory from this
-# repository's terminal add-ons in the background, once per source add-on
-# (outpost-import records each in /data/outpost/imports.json). It reads them
-# through a temporary Supervisor backup, so the server needn't wait for it.
+# Every start sweeps away temporary backups an interrupted import may have
+# left (they hold the old add-on's sign-ins); with import_terminal_addons on,
+# it also imports session history and memory from this repository's terminal
+# add-ons, once per source add-on (recorded in /data/outpost/imports.json).
+# Both run in the background, quietly when there is nothing to do: the import
+# waits for the Supervisor to finish starting, which at boot is after this
+# add-on starts.
 start_import() {
     local enabled
     enabled=$(get_addon_option 'import_terminal_addons' 'false' "${IMPORT_TERMINAL_ADDONS:-}")
-    if [ "$enabled" != "true" ]; then
-        return 0
+    if [ "$enabled" = "true" ]; then
+        /usr/local/bin/outpost-import --startup &
+    else
+        /usr/local/bin/outpost-import --sweep &
     fi
-    /usr/local/bin/outpost-import --startup &
 }
 
 start_server() {

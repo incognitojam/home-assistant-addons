@@ -77,21 +77,33 @@ If you used this repository's **Claude Code** or **Codex for Home Assistant** te
 
 What is copied:
 
-- **Claude Code**: what it kept for the `/config` project: session transcripts (with subagent transcripts and tool results) and its memory folder. Claude in Outpost uses that memory straight away. The transcripts are there for agents to read and in Claude Code's own session list, but they don't appear as T3 Code threads.
+- **Claude Code**: what it kept for the `/config` project: session transcripts (with subagent transcripts and tool results) and its memory folder. Claude in Outpost uses that memory straight away.
 - **Codex**: its sessions (`sessions` and `archived_sessions`) and its `memories` folder.
+
+Imported sessions don't appear as T3 Code threads, for either agent. They are there for agents to read, and in the agents' own session lists.
+
+Only those folders are read. Within them, files whose names look like sign-ins, keys or settings (such as `auth.json`, `.credentials.json`, `credentials.json`, `.env`, `settings.json`, `id_rsa`, `*.pem` and `*.key`, in any letter case and with any suffix such as `.bak`) are left out too.
 
 What isn't copied: sign-ins (sign in again in **Settings → Providers**, or set the long-lived token option here again), settings and MCP servers, Claude's other projects and prompt history, Codex's `config.toml`, global `AGENTS.md`, prompt history and databases, and the installed agents and npm packages. `/config/CLAUDE.md` and `/config/AGENTS.md` are in `/config`, so Outpost's agents already read them.
 
 To copy, either:
 
-- turn on **Import from the terminal add-ons** and restart. The add-on imports from each terminal add-on once and records that in `/data/outpost/imports.json`, so later restarts skip it; or
-- run `outpost-import` in the add-on, for example by asking an agent in a T3 Code thread to run it. It always looks again, so run it if you kept using an old add-on after the first import. `outpost-import --dry-run` reports what it would copy without writing anything, and `--only claude` or `--only codex` limits it to one add-on.
+- turn on **Import from the terminal add-ons** and restart. At that start, the add-on imports from each terminal add-on once, waiting first for Home Assistant to finish starting if it is booting, and records it in `/data/outpost/imports.json`. A terminal add-on that isn't installed then is recorded as absent. Later starts skip both quietly, so if you install a terminal add-on later, or keep using one, run `outpost-import`; or
+- run `outpost-import` in the add-on, for example by asking an agent in a T3 Code thread to run it. It always looks again. `outpost-import --dry-run` reports what it would copy without writing anything, and `--only claude` or `--only codex` limits it to one add-on.
 
 The log's `Import:` lines report how many files were copied and the names of memory files, never their contents.
 
-Nothing is overwritten. A file that is already here and identical is skipped. If a different file has the same name, Outpost keeps its own and saves the incoming one next to it with a `.from-claude_terminal` or `.from-codex_terminal` suffix. That usually happens to `MEMORY.md`; the log names it, so you can ask the agent to merge the two. Running the import again copies nothing new.
+Existing files are kept:
 
-How it works: Outpost asks the Supervisor for a partial backup of just that add-on, unencrypted and in Home Assistant's local backup storage. It reads only the files above from the backup's download, without storing the backup, and deletes the backup as soon as it is done, also when something fails. While it exists, usually for seconds to a few minutes, the backup shows in **Settings → System → Backups** with a name starting `outpost-import-tmp-`. A leftover one, for example from a restart during an import, is deleted at the next import. Only add-ons installed from this same repository are read.
+- A file that is already here and identical is skipped.
+- If a different file has the same name, Outpost keeps its own and saves the incoming one next to it with a `.from-claude_terminal` or `.from-codex_terminal` suffix. There is at most one such copy per file and add-on; a later import replaces it when the incoming file has changed. That usually happens to `MEMORY.md`; the log names it, so you can ask the agent to merge the two.
+- The one exception: a `.jsonl` session transcript here that is exactly the beginning of the incoming one is the same session, continued in the old add-on, and is replaced by the longer one. The log counts these as "updated". A transcript that was continued here too is kept, and the incoming one is saved next to it.
+
+So running the import again copies only what changed in the old add-on since the last time.
+
+How it works: Outpost asks the Supervisor for a partial backup of just that add-on, unencrypted and in Home Assistant's local backup storage. It reads only the files above from the backup's download, without storing the backup, and deletes the backup as soon as it is done, also when something fails. Only add-ons installed from this same repository are read.
+
+While it exists, usually for seconds to a few minutes, that backup contains the old add-on's whole data, **including its sign-ins, unencrypted**. It shows in **Settings → System → Backups** with a name starting `outpost-import-tmp-`, and an add-on that copies new backups elsewhere (for example to cloud storage) could copy it off the machine in that time. If that matters to you, pause such an add-on during the import, and remove any copy it made. If the add-on is stopped or restarted during an import, the backup is deleted when it starts again, once the Supervisor has finished making it. Every start of the add-on looks for such leftovers, whether or not the option is on.
 
 The backup holds the old add-on's whole data, including its Claude Code or Codex installation, so it needs some free disk space for a short time. The Supervisor refuses to make backups with less than 2 GB free, and then raises a repair about disk space. Outpost also stops if less than 256 MB would remain free in its own data.
 
@@ -184,7 +196,8 @@ Check the log after each start. The add-on explains each of these:
 - `could not create a request`: the add-on couldn't reach T3's servers; it tries again on the next start.
 - `could not read the local settings` or `could not read the link status`: T3 Connect is left as it was; restart the add-on to try again.
 - `linked, but to the account of an earlier t3_connect_email`: the add-on stays on the first account. Deregister it there, then restart to request the new address.
-- `Import: the Supervisor did not create the backup`: the reason follows, for example another backup running or too little disk space. With the option on, the import tries again at the next start; or run `outpost-import`.
+- `Import: the Supervisor did not create the backup` or `could not make the backup`: the reason follows, for example another backup running or too little disk space. With the option on, the import tries again at the next start; or run `outpost-import`.
+- `Import: deleted temporary backup … left by an interrupted import`: an import was stopped part way; its backup has now been deleted.
 - `Import: … not installed from this repository`: there is nothing to import from that add-on.
 
 For problems, use the [repository issue tracker](https://github.com/incognitojam/home-assistant-addons/issues), with logs that don't include codes, tokens or email addresses.

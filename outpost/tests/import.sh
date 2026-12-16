@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
 # jq expressions and commands run in the add-on are single-quoted on purpose.
 # shellcheck disable=SC2016
+#
 # Test of outpost-import, the import from the terminal add-ons, run on the
 # host with Docker:
 #   IMAGE=local/outpost:test outpost/tests/import.sh
 #
 # The add-on runs with a fake Supervisor (tests/fake_supervisor.py) on a
 # private Docker network under the name "supervisor", serving backups built
-# in the Supervisor's layout by tests/make_backup.py.
+# in the Supervisor's layout by tests/make_backup.py and, with the real
+# securetar library, by tests/make_backup_securetar.py.
 set -euo pipefail
 
 : "${IMAGE:?Set IMAGE to the image to test}"
+# The image the real-securetar backups are built in.
+PYTHON_IMAGE="${PYTHON_IMAGE:-python:3.13-slim}"
+SECURETAR_VERSION="${SECURETAR_VERSION:-2026.10.0}"
 
 here="$(cd "$(dirname "$0")" && pwd)"
 run_id="outpost-import-test-$$"
@@ -26,16 +31,19 @@ codex_slug="1a2b3c4d_codex_terminal"
 foreign_claude="deadbeef_claude_terminal"
 secret="CI-SECRET-MUST-NOT-BE-IMPORTED"
 transcript="CI-TRANSCRIPT-TEXT-MUST-NOT-BE-LOGGED"
+session=".claude/projects/-config/0b2f9c1e-1111-4222-8333-944455556666.jsonl"
 work="$(mktemp -d)"
 chmod 777 "${work}"
 containers=()
+# Short pauses between polls, for the add-on's runs.
+fast_env=(--env OUTPOST_IMPORT_POLL_MAX=2)
 
 cleanup() {
     local status=$?
     if (( status != 0 )); then
         for c in "${containers[@]}"; do
             echo "::group::Logs of ${c}"
-            docker logs "${c}" 2>&1 | tail -60 || true
+            docker logs "${c}" 2>&1 | grep -v '^\[' | tail -60 || true
             echo "::endgroup::"
         done
         echo "::group::Fake Supervisor requests"
@@ -45,9 +53,9 @@ cleanup() {
     for c in "${containers[@]}"; do
         docker rm -f "${c}" >/dev/null 2>&1 || true
     done
-    docker volume rm -f "${volume}" "${volume}-2" >/dev/null 2>&1 || true
+    docker volume rm -f "${volume}" "${volume}-2" "${volume}-3" >/dev/null 2>&1 || true
     docker network rm "${network}" >/dev/null 2>&1 || true
-    rm -rf "${work}"
+    rm -rf "${work}" 2>/dev/null || docker run --rm --volume "${work}:/w" --entrypoint rm "${IMAGE}" -rf /w/. 2>/dev/null || true
     exit "${status}"
 }
 trap cleanup EXIT
@@ -61,15 +69,22 @@ pass() {
     echo "ok: $*"
 }
 
-# scenario '<jq expression over the base scenario>'; $self, $claude, $codex
-# and $foreign are jq variables.
+# The fake Supervisor runs as root, so replace its files rather than writing
+# into them.
+put() {
+    rm -f "${work}/$1"
+    cat > "${work}/$1"
+}
+
+# scenario '<jq expression over the base scenario>'; $self, $claude, $codex,
+# $foreign and $now are jq variables.
 scenario() {
-    rm -f "${work}/scenario.json"
-    jq -n --arg self "${self_slug}" --arg token "${token}" \
+    jq -n --arg self "${self_slug}" --arg token "${token}" --argjson now "$(date +%s)" \
         --arg claude "${claude_slug}" --arg codex "${codex_slug}" --arg foreign "${foreign_claude}" \
         "{self: \$self, token: \$token, installed: [\$self, \$claude, \$codex, \$foreign],
           archives: {(\$claude): \"claude.tar\", (\$codex): \"codex.tar\", (\$foreign): \"claude.tar\"}} | ${1:-.}" \
-        > "${work}/scenario.json"
+        | put scenario.json
+    rm -f "${work}/refused.json"
 }
 
 backup() {
@@ -77,24 +92,17 @@ backup() {
         -I /tests/make_backup.py "/work/$1" "$2" "$3"
 }
 
-# Run outpost-import in the add-on; its output goes to ${work}/out.
+# Run outpost-import in the add-on. ${work}/raw keeps its output as is,
+# ${work}/out without colours.
 run_import() {
     local status=0
-    docker exec "${addon}" outpost-import "$@" > "${work}/out" 2>&1 || status=$?
-    # Strip bashio's colours and timestamps for matching.
-    sed -i -E 's/\x1b\[[0-9;]*m//g' "${work}/out"
+    docker exec --env S6_KEEP_ENV=1 "${fast_env[@]}" "${addon}" outpost-import "$@" > "${work}/raw" 2>&1 || status=$?
+    sed -E 's/\x1b\[[0-9;]*m//g' "${work}/raw" > "${work}/out"
     return "${status}"
 }
 
 out_has() {
     grep -qF -e "$1" "${work}/out" || fail "expected in the output: $1"$'\n'"$(cat "${work}/out")"
-}
-
-# The fake Supervisor runs as root, so replace its files rather than
-# writing into them.
-set_backups() {
-    rm -f "${work}/backups.json"
-    cat > "${work}/backups.json"
 }
 
 backups_left() {
@@ -103,6 +111,12 @@ backups_left() {
 
 creates() {
     grep -c '"path": "/backups/new/partial"' "${work}/requests.jsonl" || true
+}
+
+# The Supervisor calls made, except run.sh's option reads (it asks the
+# Supervisor only because these tests run without /data/options.json).
+import_calls() {
+    jq -r -s 'map(select(.path != "/addons/self/options/config") | .method + " " + .path) | join(",")' "${work}/requests.jsonl"
 }
 
 in_addon() {
@@ -116,20 +130,47 @@ tree_sum() {
 
 no_leftovers() {
     [[ "$(backups_left)" == "${1:-0}" ]] || fail "temporary backups left: $(cat "${work}/backups.json")"
-    in_addon 'ls -A /data/outpost' | grep -E '^import-(claude|codex)|^import-error' \
-        && fail "staging leftovers in /data/outpost"
+    if in_addon 'ls -A /data/outpost' | grep -E '^import-(claude|codex)|^import-error|^import-pending'; then
+        fail "staging or pending leftovers in /data/outpost"
+    fi
     return 0
+}
+
+start_addon() {
+    local vol="$1"
+    shift
+    docker rm -f "${addon}" >/dev/null 2>&1 || true
+    docker run --detach --name "${addon}" --network "${network}" \
+        --env "SUPERVISOR_TOKEN=${token}" "${fast_env[@]}" "$@" --volume "${vol}:/data" "${IMAGE}" >/dev/null
+    wait_log 'Listening on http' 90
+}
+
+wait_log() {
+    local pattern="$1" timeout="${2:-60}"
+    for _ in $(seq 1 "${timeout}"); do
+        grep -qE -e "${pattern}" <<< "$(docker logs "${addon}" 2>&1)" && return 0
+        sleep 1
+    done
+    fail "the add-on did not log '${pattern}' within ${timeout}s"
 }
 
 docker network create "${network}" >/dev/null
 docker volume create "${volume}" >/dev/null
 cp "${here}/fake_supervisor.py" "${work}/"
 backup claude.tar "${claude_slug}" claude
+backup claude-v2.tar "${claude_slug}" claude-v2
+backup claude-v3.tar "${claude_slug}" claude-v3
 backup codex.tar "${codex_slug}" codex
 backup malicious.tar "${claude_slug}" malicious
 backup encrypted.tar "${claude_slug}" encrypted
 backup corrupt.tar "${codex_slug}" corrupt
-set_backups <<< '[]'
+# The same backups written by the real securetar, as the Supervisor does.
+docker run --rm --volume "${work}:/work" --volume "${here}:/tests:ro" --entrypoint sh "${PYTHON_IMAGE}" -c "
+    pip install --quiet --disable-pip-version-check --root-user-action=ignore --only-binary :all: securetar==${SECURETAR_VERSION} \
+    && python3 -I /tests/make_backup_securetar.py /work/claude-securetar.tar ${claude_slug} claude \
+    && python3 -I /tests/make_backup_securetar.py /work/codex-securetar.tar ${codex_slug} codex
+" || fail "could not build backups with securetar ${SECURETAR_VERSION}"
+echo '[]' | put backups.json
 scenario
 
 containers+=("${fake}")
@@ -137,15 +178,11 @@ docker run --detach --name "${fake}" --network "${network}" --network-alias supe
     --volume "${work}:/fake" --entrypoint python3 "${IMAGE}" -I /fake/fake_supervisor.py /fake >/dev/null
 
 containers+=("${addon}")
-docker run --detach --name "${addon}" --network "${network}" \
-    --env "SUPERVISOR_TOKEN=${token}" --volume "${volume}:/data" "${IMAGE}" >/dev/null
-for _ in $(seq 1 90); do
-    grep -q 'Listening on http' <<< "$(docker logs "${addon}" 2>&1)" && break
-    sleep 1
-done
-grep -q 'Listening on http' <<< "$(docker logs "${addon}" 2>&1)" || fail "the add-on did not start"
-grep -q 'Import' <<< "$(docker logs "${addon}" 2>&1)" && fail "the import ran at startup with the option off"
-pass "with the option off, nothing is imported at startup"
+start_addon "${volume}"
+sleep 3
+grep -q 'Import' <<< "$(docker logs "${addon}" 2>&1)" && fail "the add-on logged about importing with the option off and nothing to sweep"
+grep -q '"path": "/backups/new/partial"' "${work}/requests.jsonl" && fail "a backup was made at startup with the option off"
+pass "with the option off, a start only sweeps, quietly"
 
 # 1. Neither source installed from this repository; another repository's
 # claude_terminal is, and must not be backed up.
@@ -155,14 +192,15 @@ out_has "claude_terminal: not installed from this repository, nothing to import"
 out_has "codex_terminal: not installed from this repository, nothing to import"
 [[ "$(creates)" == "0" ]] || fail "a backup was requested with no source installed"
 grep -q "${foreign_claude}" "${work}/requests.jsonl" && fail "another repository's add-on was touched"
+in_addon 'rm -f /data/outpost/imports.json'
 pass "absent sources are reported, and another repository's add-on is left alone"
 
 # 2. Dry run: backups are made and deleted, nothing is written.
 scenario
 before="$(tree_sum)"
 run_import --dry-run || fail "the dry run failed: $(cat "${work}/out")"
-out_has "${claude_slug}: would import 5 new file(s) and 0 renamed copie(s)"
-out_has "${codex_slug}: would import 5 new file(s) and 0 renamed copie(s)"
+out_has "${claude_slug}: would import 6 new file(s), 0 updated and 0 copie(s)"
+out_has "${codex_slug}: would import 5 new file(s), 0 updated and 0 copie(s)"
 [[ "$(tree_sum)" == "${before}" ]] || fail "the dry run changed files"
 [[ "$(creates)" == "2" ]] || fail "expected 2 backups for the dry run, got $(creates)"
 no_leftovers
@@ -172,20 +210,22 @@ pass "a dry run reports what it would import, writes nothing and deletes its bac
 # The requests outpost-import made are the ones the Supervisor documents.
 jq -e -s --arg c "${claude_slug}" '
     [.[] | select(.path == "/backups/new/partial") | .body][0]
-    | .addons == [$c] and .homeassistant == false and .compressed == true
+    | .addons == [$c] and .homeassistant == false and .compressed == true and .background == true
       and (has("password") | not) and .location == null and (has("folders") | not)
-      and (.name | startswith("outpost-import-tmp-claude_terminal-"))' "${work}/requests.jsonl" >/dev/null \
+      and (.name | test("^outpost-import-tmp-claude_terminal-[0-9a-f]{12}$"))' "${work}/requests.jsonl" >/dev/null \
     || fail "unexpected backup request: $(grep -m1 new/partial "${work}/requests.jsonl")"
+grep -q '"path": "/jobs/' "${work}/requests.jsonl" || fail "the backup job was not followed"
 jq -e -s 'all(.auth)' "${work}/requests.jsonl" >/dev/null || fail "a request lacked the Supervisor token"
-pass "the backup request is for one add-on, unencrypted, local, and authenticated"
+pass "the backup request is for one add-on, unencrypted, local, in the background, and authenticated"
 
-# 3. Import both.
+# 3. Import both, from backups written by the real securetar.
+scenario '.archives[$claude] = "claude-securetar.tar" | .archives[$codex] = "codex-securetar.tar" | .job_seconds = 3'
 run_import || fail "the import failed: $(cat "${work}/out")"
-out_has "${claude_slug}: imported 5 new file(s) and 0 renamed copie(s)"
-out_has "${codex_slug}: imported 5 new file(s) and 0 renamed copie(s)"
-out_has "${claude_slug}: memory files: MEMORY.md, lights.md"
+out_has "${claude_slug}: imported 6 new file(s), 0 updated and 0 copie(s)"
+out_has "${codex_slug}: imported 5 new file(s), 0 updated and 0 copie(s)"
+out_has "${claude_slug}: memory files: MEMORY.md, lights.md, token-rotation.md"
 out_has "${codex_slug}: memory files: MEMORY.md, memory_summary.md, 2026-11-01.md"
-out_has "${claude_slug}: left out 1 sign-in or configuration file(s)"
+out_has "${claude_slug}: left out 7 sign-in or configuration file(s)"
 out_has "Signing in is not carried over"
 expected="$(cat <<'EOF'
 .claude/projects/-config/0b2f9c1e-1111-4222-8333-944455556666.jsonl
@@ -193,6 +233,7 @@ expected="$(cat <<'EOF'
 .claude/projects/-config/0b2f9c1e-1111-4222-8333-944455556666/tool-results/toolu_01.txt
 .claude/projects/-config/memory/MEMORY.md
 .claude/projects/-config/memory/lights.md
+.claude/projects/-config/memory/token-rotation.md
 .codex/archived_sessions/rollout-2026-10-01T09-00-00-01a0aaaa-0000-7000-8000-000000000000.jsonl
 .codex/memories/MEMORY.md
 .codex/memories/memory_summary.md
@@ -202,34 +243,35 @@ EOF
 )"
 got="$(in_addon 'cd /data/home && find .claude/projects .codex/sessions .codex/archived_sessions .codex/memories -type f | sort')"
 [[ "${got}" == "${expected}" ]] || fail "unexpected imported files:"$'\n'"${got}"
-in_addon "grep -qF '${transcript}' /data/home/.claude/projects/-config/0b2f9c1e-1111-4222-8333-944455556666.jsonl" \
-    || fail "an imported transcript lost its content"
+in_addon "grep -qF '${transcript}' /data/home/${session}" || fail "an imported transcript lost its content"
 in_addon "[ \"\$(stat -c %a /data/home/.claude/projects/-config/memory/MEMORY.md)\" = 600 ]" \
     || fail "imported files are not private"
 in_addon "[ \$(( \$(date +%s) - \$(stat -c %Y /data/home/.claude/projects/-config/memory/MEMORY.md) )) -gt 3600 ]" \
     || fail "imported files did not keep their modification time"
-pass "session history and memory of both add-ons are imported"
+pass "session history and memory of both add-ons are imported from real securetar backups"
 
 if in_addon "grep -rlF '${secret}' /data/home /data/outpost /data/npm /data/.config /data/.local 2>/dev/null"; then
     fail "sign-in, configuration or other files were imported"
 fi
 in_addon 'test ! -e /data/home/.claude/.credentials.json && test ! -e /data/home/.claude.json && test ! -e /data/home/.codex/auth.json && test ! -e /data/home/.codex/config.toml' \
     || fail "a credential file exists after the import"
-pass "credentials, configuration, other projects and binaries in the backup are not imported"
+pass "credentials (also as auth.json.bak, Auth.json, .env.local, id_rsa, *.PEM), configuration, other projects and binaries are not imported"
 
 for leak in "${transcript}" "${secret}" "${token}"; do
-    grep -qF -e "${leak}" "${work}/out" && fail "the output contains ${leak}"
+    grep -qF -e "${leak}" "${work}/raw" && fail "the output contains ${leak}"
 done
 no_leftovers
-jq -e --arg c claude_terminal --arg x codex_terminal '.[$c].files == 5 and .[$x].files == 5' \
+jq -e '.claude_terminal.files == 6 and .codex_terminal.files == 5' \
     <<< "$(in_addon 'cat /data/outpost/imports.json')" >/dev/null || fail "the import was not recorded"
-pass "the output holds no contents or tokens, and backups and staging files are gone"
+pass "the output holds no contents or tokens, and backups, staging and pending files are gone"
 
-# 4. A second run changes nothing.
+# 4. A second run changes nothing; the backups in the test's own layout read
+# the same as securetar's.
+scenario
 before="$(tree_sum)"
 run_import || fail "the second run failed: $(cat "${work}/out")"
-out_has "${claude_slug}: imported 0 new file(s) and 0 renamed copie(s), 0B; 5 were already here"
-out_has "${codex_slug}: imported 0 new file(s) and 0 renamed copie(s), 0B; 5 were already here"
+out_has "${claude_slug}: imported 0 new file(s), 0 updated and 0 copie(s), 0B; 6 were already here"
+out_has "${codex_slug}: imported 0 new file(s), 0 updated and 0 copie(s), 0B; 5 were already here"
 [[ "$(tree_sum)" == "${before}" ]] || fail "the second run changed files"
 no_leftovers
 pass "a second run is a no-op"
@@ -238,7 +280,7 @@ pass "a second run is a no-op"
 # saved alongside. Running again adds nothing.
 in_addon 'printf "Outpost memory\n" > /data/home/.claude/projects/-config/memory/MEMORY.md'
 run_import --only claude || fail "the clash run failed: $(cat "${work}/out")"
-out_has "${claude_slug}: imported 0 new file(s) and 1 renamed copie(s)"
+out_has "${claude_slug}: imported 0 new file(s), 0 updated and 1 copie(s)"
 out_has "saved alongside, not merged: MEMORY.md.from-claude_terminal"
 in_addon 'grep -qx "Outpost memory" /data/home/.claude/projects/-config/memory/MEMORY.md' \
     || fail "Outpost's MEMORY.md was overwritten"
@@ -246,27 +288,64 @@ in_addon 'grep -qF "living room scenes" /data/home/.claude/projects/-config/memo
     || fail "the incoming MEMORY.md was not saved alongside"
 before="$(tree_sum)"
 run_import --only claude || fail "the repeated clash run failed"
-out_has "${claude_slug}: imported 0 new file(s) and 0 renamed copie(s)"
+out_has "${claude_slug}: imported 0 new file(s), 0 updated and 0 copie(s)"
 [[ "$(tree_sum)" == "${before}" ]] || fail "a repeated clash run changed files"
-grep -q '"path": "/backups/new/partial", "body": {[^}]*codex' <(tail -n 6 "${work}/requests.jsonl") \
-    && fail "--only claude backed up codex_terminal"
 pass "a clashing file is kept and the incoming one saved with a suffix, once"
 
-# 6. A malicious archive: links, devices and escaping paths are refused.
+# The old add-on was used further: its session grew and its MEMORY.md
+# changed. The transcript here is the start of the incoming one, so it is
+# updated; the suffixed MEMORY.md copy is replaced, not numbered.
+scenario '.archives[$claude] = "claude-v2.tar"'
+run_import --only claude || fail "the continued-session run failed: $(cat "${work}/out")"
+out_has "${claude_slug}: imported 0 new file(s), 1 updated and 1 copie(s)"
+out_has "1 transcript(s) here were the start of a longer one"
+in_addon "grep -qF 'continued' /data/home/${session}" || fail "the continued transcript was not updated"
+in_addon 'grep -qF "Heating" /data/home/.claude/projects/-config/memory/MEMORY.md.from-claude_terminal' \
+    || fail "the suffixed copy was not replaced"
+in_addon 'grep -qx "Outpost memory" /data/home/.claude/projects/-config/memory/MEMORY.md' \
+    || fail "Outpost's MEMORY.md was overwritten by a later import"
+before="$(tree_sum)"
+run_import --only claude || fail "the repeated continued-session run failed"
+out_has "${claude_slug}: imported 0 new file(s), 0 updated and 0 copie(s)"
+[[ "$(tree_sum)" == "${before}" ]] || fail "a repeated continued-session run changed files"
+scenario '.archives[$claude] = "claude-v3.tar"'
+run_import --only claude || fail "the third run failed"
+out_has "${claude_slug}: imported 0 new file(s), 0 updated and 1 copie(s)"
+in_addon 'grep -qF "Alarm" /data/home/.claude/projects/-config/memory/MEMORY.md.from-claude_terminal' \
+    || fail "the suffixed copy was not replaced again"
+in_addon 'test -z "$(find /data/home/.claude -name "*.from-claude_terminal-*")"' || fail "numbered copies were made"
+# Outpost continued the session itself: the transcript is no longer a
+# prefix, so it is kept and the incoming one goes alongside.
+in_addon "printf '{\"type\":\"user\",\"message\":\"in Outpost\"}\n' >> /data/home/${session}"
+run_import --only claude || fail "the diverged-session run failed"
+out_has "${claude_slug}: imported 0 new file(s), 0 updated and 1 copie(s)"
+in_addon "grep -qF 'in Outpost' /data/home/${session} && grep -qF 'continued' /data/home/${session}.from-claude_terminal" \
+    || fail "a diverged transcript was not kept with the incoming one alongside"
+pass "a continued session is updated, one suffixed copy per source is kept current, and a diverged one is kept"
+
+# 6. A malicious archive: links, devices and escaping paths are refused;
+# awkward names and times don't break the import or the log.
 in_addon 'rm -rf /data/home/.claude/projects/-config'
 scenario '.archives[$claude] = "malicious.tar"'
 run_import --only claude || fail "the malicious-archive run failed: $(cat "${work}/out")"
-out_has "ignored 7 unsafe archive entr(y/ies)"
-out_has "${claude_slug}: imported 6 new file(s)"
-in_addon 'test ! -e /tmp/traversal-pwned && test ! -e /tmp/traversal2-pwned && test ! -e /tmp/absolute-pwned && test ! -e /tmp/through-link.md && test ! -e /traversal-pwned' \
+out_has "ignored 9 unsafe archive entr(y/ies)"
+out_has "${claude_slug}: imported 9 new file(s)"
+in_addon 'test ! -e /tmp/traversal-pwned && test ! -e /tmp/traversal2-pwned && test ! -e /tmp/absolute-pwned && test ! -e /tmp/outside-pwned && test ! -e /tmp/through-link.md && test ! -e /traversal-pwned' \
     || fail "a file was written outside the target folder"
 in_addon 'test -z "$(find /data/home/.claude /data/home/.codex ! -type f ! -type d)"' \
     || fail "a link or special file was created"
 in_addon 'test -d /data/home/.claude/projects/-config/memory/escape && test ! -L /data/home/.claude/projects/-config/memory/escape' \
     || fail "a file was written through an archive link"
+in_addon 'test -d /data/home/.claude/projects/-config' || fail "a file replaced the project folder"
 in_addon "! grep -rqF '${secret}' /data/home" || fail "a link target's content was imported"
+in_addon 'grep -qx "Second copy of lights." /data/home/.claude/projects/-config/memory/lights.md' \
+    || fail "a repeated name did not resolve to the later copy"
+in_addon 'test -f /data/home/.claude/projects/-config/memory/far-future.md' || fail "a file with an absurd time was not imported"
+grep -qF $'\x1b[7m' "${work}/raw" && fail "an archive name put an escape sequence into the log"
+grep -qE '^(\[[0-9:]+\] )?INFO: forged' "${work}/out" && fail "an archive name forged a log line"
+grep -qF 'x?[7mreverse?nINFO: forged.md' "${work}/out" || fail "the crafted name was not logged sanitised: $(cat "${work}/out")"
 no_leftovers
-pass "a malicious archive's links, devices and path traversal are refused"
+pass "a malicious archive's links, devices, traversal and crafted names are refused or neutralised"
 
 # 7. Failures: the backup is deleted, nothing is staged, and the reason is
 # logged.
@@ -293,20 +372,38 @@ scenario '.fail_create = "Backup already running"'
 run_import --only claude && fail "a refused backup was reported as imported"
 out_has "the Supervisor did not create the backup of ${claude_slug}: Backup already running"
 no_leftovers
-pass "a refused backup is reported"
+scenario '.fail_job = "Not enough space"'
+run_import --only claude && fail "a failed backup job was reported as imported"
+out_has "the Supervisor could not make the backup of ${claude_slug}: Not enough space"
+no_leftovers
+pass "a refused or failed backup is reported, and nothing is left behind"
 
-# A leftover from an interrupted run is deleted; the owner's backups stay.
+# Dry run predicts a blocked file: a file where a folder is needed.
 scenario
+in_addon 'rm -rf /data/home/.codex/memories && mkdir -p /data/home/.codex && printf x > /data/home/.codex/memories'
+run_import --only codex --dry-run || fail "the blocked dry run failed: $(cat "${work}/out")"
+out_has "3 file(s) could not be placed"
+run_import --only codex || fail "the blocked run failed: $(cat "${work}/out")"
+out_has "3 file(s) could not be placed"
+in_addon 'test -f /data/home/.codex/memories && rm /data/home/.codex/memories'
+no_leftovers
+pass "a dry run predicts files that can't be placed"
+
+# A leftover from an interrupted run is deleted; the owner's backups,
+# including ones with similar names, stay.
 jq -n '[{slug: "aaaa1111", name: "outpost-import-tmp-claude_terminal-0123456789ab", date: "2026-01-01", type: "partial", protected: false, addons: []},
-        {slug: "bbbb2222", name: "Nightly", date: "2026-01-01", type: "full", protected: true, addons: []}]' | set_backups
+        {slug: "bbbb2222", name: "Nightly", date: "2026-01-01", type: "full", protected: true, addons: []},
+        {slug: "cccc3333", name: "outpost-import-tmp-claude_terminal-0123456789ab-mine", date: "2026-01-01", type: "partial", protected: false, addons: []},
+        {slug: "dddd4444", name: "outpost-import-tmp-notes", date: "2026-01-01", type: "partial", protected: false, addons: []}]' \
+    | put backups.json
 run_import --only codex || fail "the run with a leftover failed: $(cat "${work}/out")"
-out_has "deleted temporary backup aaaa1111"
-jq -e 'map(.slug) == ["bbbb2222"]' "${work}/backups.json" >/dev/null || fail "unexpected backups: $(cat "${work}/backups.json")"
-set_backups <<< '[]'
+out_has "deleted temporary backup aaaa1111 left by an interrupted import"
+jq -e 'map(.slug) == ["bbbb2222", "cccc3333", "dddd4444"]' "${work}/backups.json" >/dev/null \
+    || fail "unexpected backups: $(cat "${work}/backups.json")"
+echo '[]' | put backups.json
 pass "a leftover temporary backup is deleted and the owner's backups are kept"
 
-# Not enough space: checked before any backup is made. (with-contenv empties
-# the environment unless S6_KEEP_ENV is set.)
+# Not enough space: checked before any backup is made.
 count="$(creates)"
 status=0
 docker exec --env S6_KEEP_ENV=1 --env OUTPOST_IMPORT_RESERVE_BYTES=999999999999999 "${addon}" outpost-import > "${work}/out" 2>&1 || status=$?
@@ -325,33 +422,75 @@ docker stop -t 1 "${fake}" >/dev/null
 run_import && fail "a run without the Supervisor succeeded"
 out_has "the Supervisor is unreachable or refused the request"
 docker start "${fake}" >/dev/null
+sleep 2
 pass "an unreachable Supervisor is reported"
 
-# 8. At startup with the option on: imports once, and a restart repeats
-# nothing.
-docker rm -f "${addon}" >/dev/null
+# 8. The add-on is killed while its backup is being made: the next start's
+# sweep waits for the backup to finish and deletes it.
+scenario '.job_seconds = 12'
+docker exec --detach --env S6_KEEP_ENV=1 "${fast_env[@]}" "${addon}" outpost-import --only claude
+for _ in $(seq 1 30); do
+    grep -q '"path": "/jobs/' <(tail -n 3 "${work}/requests.jsonl") && break
+    sleep 1
+done
+docker kill --signal KILL "${addon}" >/dev/null
+docker start "${addon}" >/dev/null
+for _ in $(seq 1 60); do
+    grep -q 'left by an interrupted import' <<< "$(docker logs "${addon}" 2>&1)" && break
+    sleep 1
+done
+grep -q 'left by an interrupted import' <<< "$(docker logs "${addon}" 2>&1)" \
+    || fail "the backup of a killed import was not deleted at the next start"
+[[ "$(backups_left)" == "0" ]] || fail "the killed import's backup is still there: $(cat "${work}/backups.json")"
+in_addon 'test ! -e /data/outpost/import-pending.json' || fail "the pending record was not cleared"
+pass "a backup still being made when the add-on is killed is deleted by the next start"
+
+# 9. At startup with the option on, while Home Assistant is still starting
+# (and one more refusal after): it waits, imports once, and a restart repeats
+# nothing and asks the Supervisor nothing but the sweep's list.
 docker volume create "${volume}-2" >/dev/null
-set_backups <<< '[]'
+echo '[]' | put backups.json
 rm -f "${work}/requests.jsonl"
-scenario
-docker run --detach --name "${addon}" --network "${network}" \
-    --env "SUPERVISOR_TOKEN=${token}" --env IMPORT_TERMINAL_ADDONS=true \
-    --volume "${volume}-2:/data" "${IMAGE}" >/dev/null
-for _ in $(seq 1 120); do
-    grep -q 'Import: done' <<< "$(docker logs "${addon}" 2>&1)" && break
-    sleep 1
-done
+scenario '.starting_until = ($now + 15) | .refuse_posts = 1'
+start_addon "${volume}-2" --env IMPORT_TERMINAL_ADDONS=true
+wait_log 'Import: done' 150
 logs="$(docker logs "${addon}" 2>&1)"
-grep -qF "${codex_slug}: imported 5 new file(s)" <<< "${logs}" || fail "the startup import did not run"
-grep -qF "${claude_slug}: imported 5 new file(s)" <<< "${logs}" || fail "the startup import did not import Claude"
+grep -qF "waiting for Home Assistant to finish starting" <<< "${logs}" || fail "the startup import did not wait for the Supervisor"
+grep -qF "${codex_slug}: imported 5 new file(s)" <<< "${logs}" || fail "the startup import did not import Codex"
+grep -qF "${claude_slug}: imported 6 new file(s)" <<< "${logs}" || fail "the startup import did not import Claude"
+grep -q 'system is not running' <<< "${logs}" && fail "a retryable refusal was logged as an error"
 [[ "$(backups_left)" == "0" ]] || fail "the startup import left backups"
+made="$(creates)"
+# docker logs --since counts whole seconds, so start a fresh one.
+sleep 2
+rm -f "${work}/requests.jsonl"
+since="$(date +%s)"
 docker restart -t 5 "${addon}" >/dev/null
-for _ in $(seq 1 90); do
-    [[ "$(docker logs "${addon}" 2>&1 | grep -c 'already imported')" == "2" ]] && break
+sleep 2
+wait_log 'Listening on http' 90
+sleep 5
+[[ "$(docker logs --since "${since}" "${addon}" 2>&1 | grep -c 'Import')" == "0" ]] \
+    || fail "a restart logged about the import: $(docker logs --since "${since}" "${addon}" 2>&1 | grep Import)"
+calls="$(import_calls)"
+[[ "${calls}" == "GET /backups" ]] || fail "a restart asked the Supervisor more than the sweep: ${calls}"
+in_addon 'test -z "$(find /data/outpost -name "*.lock")"' || fail "a lock file was left in /data/outpost"
+pass "with the option on, the startup import waits for the Supervisor, runs once (${made} backups), and later starts are quiet"
+
+# 10. Absent at the first start: recorded, and not looked for again.
+docker volume create "${volume}-3" >/dev/null
+rm -f "${work}/requests.jsonl"
+scenario '.installed = [$self]'
+start_addon "${volume}-3" --env IMPORT_TERMINAL_ADDONS=true
+for _ in $(seq 1 30); do
+    [[ "$(docker logs "${addon}" 2>&1 | grep -c 'not installed from this repository')" == "2" ]] && break
     sleep 1
 done
-[[ "$(docker logs "${addon}" 2>&1 | grep -c 'already imported')" == "2" ]] || fail "a restart did not skip the done imports"
-[[ "$(creates)" == "2" ]] || fail "a restart made new backups ($(creates) in total)"
-pass "with the option on, the import runs once at startup and not again after a restart"
+rm -f "${work}/requests.jsonl"
+docker restart -t 5 "${addon}" >/dev/null
+wait_log 'Listening on http' 90
+sleep 5
+calls="$(import_calls)"
+[[ "${calls}" == "GET /backups" ]] || fail "a restart looked for absent sources again: ${calls}"
+pass "a source absent at the first start is recorded, and later starts don't look again"
 
 echo "All import checks passed"
