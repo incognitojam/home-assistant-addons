@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.8
+
+- The add-on no longer sets T3 Code's default access mode; new installs start threads in T3 Code's own default, Full access. An install an earlier trial build set to Auto keeps Auto until you change it in T3 Code (**Settings → Threads → New threads → Permissions**).
+
 ## 0.0.7
 
 - The add-on's own state files move from `/data/t3-code-*` into `/data/outpost/` on this update. Names, the T3 Connect request and the access-mode setting carry over unchanged.

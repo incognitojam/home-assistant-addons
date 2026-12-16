@@ -159,13 +159,16 @@ if grep -q -e 'token=' <<< "${logs}"; then
 fi
 pass "with no access route, no pairing code is created and T3's pairing URL is masked"
 
-mode="$(docker exec "${run_id}-a" jq -r '.defaultRuntimeMode // empty' /data/t3/userdata/settings.json)"
-[[ "${mode}" == "auto" ]] || fail "new threads default to '${mode}', expected auto"
+# The add-on leaves T3 Code's default access mode to T3 Code.
+mode="$(docker exec "${run_id}-a" jq -r '.defaultRuntimeMode // "unset"' /data/t3/userdata/settings.json)"
+[[ "${mode}" == "unset" ]] || fail "a fresh install has defaultRuntimeMode '${mode}', expected it unset"
+docker exec "${run_id}-a" test ! -e /data/outpost/runtime-mode-set \
+    || fail "a fresh install has the old access-mode marker"
 wait_for_log "${run_id}-a" 'Naming: /config project icon set' 60
 sessions="$(docker exec "${run_id}-a" t3 auth session list --json \
     | jq '[(if type == "array" then .[] else .sessions[] end) | select(.client.label? == "Outpost naming")] | length')"
 [[ "${sessions}" == "0" ]] || fail "${sessions} naming session(s) left active"
-pass "new threads default to auto, and the naming sessions are revoked"
+pass "the default access mode is left to T3 Code, and the naming sessions are revoked"
 
 got="$(names "${run_id}-a")"
 [[ "${got}" == '{"environment":"Home Assistant","project":"Home Assistant"}' ]] \
@@ -333,7 +336,8 @@ pass "an access mode the owner already chose is not changed"
 
 # 5. State from earlier trial builds, kept as /data/t3-code-* files: each is
 # moved to /data/outpost and still honoured, and a second start moves nothing.
-# - the access-mode marker: the add-on must not seed auto again;
+# - the access-mode marker, with the "auto" default a trial build once saved:
+#   the marker is only moved, and the saved "auto" is left alone;
 # - names.json: environment_name was "Applied Before" and now is the default,
 #   so the add-on must rename;
 # - options-seen.json: a token was set last time and isn't now, so the log
@@ -344,7 +348,7 @@ volume="${run_id}-data3"
 docker volume create "${volume}" >/dev/null
 docker run --rm --volume "${volume}:/data" --entrypoint bash "${IMAGE}" -c '
     mkdir -p /data/t3/userdata
-    printf "{\"environmentName\":\"Applied Before\"}" > /data/t3/userdata/settings.json
+    printf "{\"environmentName\":\"Applied Before\",\"defaultRuntimeMode\":\"auto\"}" > /data/t3/userdata/settings.json
     printf "{\"environment\":\"Applied Before\",\"project\":\"\",\"icon\":true,\"option\":\"Applied Before\"}" > /data/t3-code-names.json
     printf "{\"claude_code_oauth_token\":true}" > /data/t3-code-options-seen.json
     printf "{\"requested\":\"0000\"}" > /data/t3-code-connect.json
@@ -362,7 +366,7 @@ state="$(docker exec "${run_id}-e" bash -c '
     echo
     jq -r ".defaultRuntimeMode // \"unset\"" /data/t3/userdata/settings.json
 ')"
-[[ "${state}" == $'0\nconnect.json names.json options-seen.json runtime-mode-set \nunset' ]] \
+[[ "${state}" == $'0\nconnect.json names.json options-seen.json runtime-mode-set \nauto' ]] \
     || fail "unexpected state after migration: ${state}"
 grep -qF -e 'claude_code_oauth_token was set at the last start and is empty now' <<< "${logs}" \
     || fail "the moved options-seen.json was not honoured"
@@ -384,5 +388,9 @@ docker exec "${run_id}-e" test -e /data/t3-code-connect.json \
 [[ "$(head -n 1 <<< "${after}")" == "$(head -n 1 <<< "${before}")" ]] \
     || fail "the moved connect.json was overwritten by an old file"
 pass "a second start moves nothing"
+
+mode="$(docker exec "${run_id}-e" jq -r '.defaultRuntimeMode // "unset"' /data/t3/userdata/settings.json)"
+[[ "${mode}" == "auto" ]] || fail "a saved defaultRuntimeMode 'auto' became '${mode}' across a restart"
+pass "a saved default access mode, including auto, is untouched across a restart"
 
 echo "All startup checks passed"

@@ -53,6 +53,11 @@ get_addon_option() {
 # each into /data/outpost under its new name, once: only when the old file
 # exists and the new one doesn't, so it is safe to run on every start and
 # with any subset of files present.
+#
+# runtime-mode-set is no longer used: it marked trial installs where the
+# add-on once set T3 Code's default access mode to Auto. The add-on doesn't
+# read or write that setting any more, so the marker is an inert leftover; it
+# is still moved here so nothing is stranded loose in /data.
 migrate_state() {
     local pair old new moved=0
     for pair in \
@@ -327,36 +332,6 @@ apply_names() {
     fi
 }
 
-# T3 Code starts new threads in full access unless told otherwise. Here the
-# agents edit the live Home Assistant configuration as root, so default new
-# threads to auto instead, once. T3 Code stores only settings that differ from
-# its defaults, so a missing defaultRuntimeMode means the owner never changed
-# it; any value present is the owner's and is kept. After the first run the
-# add-on never touches it again, so choosing full access later sticks.
-readonly RUNTIME_MODE_MARKER="${OUTPOST_STATE_DIR}/runtime-mode-set"
-seed_runtime_mode() {
-    local settings="$T3_HOME/userdata/settings.json" current tmp
-
-    [ -e "$RUNTIME_MODE_MARKER" ] && return 0
-
-    current=$(jq -r '.defaultRuntimeMode // empty' "$settings" 2>/dev/null) || current=""
-    if [ -n "$current" ]; then
-        bashio::log.info "New threads start in ${current}, as set in T3 Code"
-    else
-        mkdir -p "$(dirname "$settings")"
-        [ -s "$settings" ] || echo '{}' > "$settings"
-        if tmp=$(mktemp "${settings}.XXXXXX") \
-            && jq '.defaultRuntimeMode = "auto"' "$settings" > "$tmp" \
-            && chmod 600 "$tmp" && mv "$tmp" "$settings"; then
-            bashio::log.info "New threads start in auto mode (T3 Code's default is full access). Change it in T3 Code's settings"
-        else
-            rm -f "$tmp"
-            bashio::log.warning "Could not set the default access mode for new threads; T3 Code's default, full access, applies"
-            return 0
-        fi
-    fi
-    touch "$RUNTIME_MODE_MARKER"
-}
 
 # Give Claude Code and Codex the add-on's Home Assistant guidance, in their
 # global instruction locations under /data, never in /config, so a
@@ -750,7 +725,6 @@ main() {
     init_environment
     configure_git
     configure_oauth_token
-    seed_runtime_mode
     install_agent_context
     request_t3_connect
     start_server
