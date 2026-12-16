@@ -418,19 +418,19 @@ remember_option_set() {
 # imported from the terminal add-ons, which keeps its original times, can
 # vanish the first time Claude runs. Outpost writes the
 # claude_history_retention_days option into Claude's user settings (the file
-# Claude itself and `/config` edit, which every Claude process T3 Code starts
-# reads) before anything can start Claude: before the server, which probes
-# Claude when it starts, and before the import.
+# Claude itself edits, which every Claude process T3 Code starts reads)
+# before anything can start Claude: before the server and the import.
 #
 # Only the one key is changed, and only when needed; the file is replaced
-# atomically, and a file that isn't a JSON object is left untouched. The
+# atomically (through a symbolic link, the file it points at), and a file that
+# isn't one JSON object, or a link to nothing, is left untouched. The
 # value last written is recorded in /data/outpost/claude-retention.json, so a
 # cleanupPeriodDays the owner set by hand (any other value) is kept, with a
 # log line saying so.
 readonly RETENTION_STATE="${OUTPOST_STATE_DIR}/claude-retention.json"
 readonly DEFAULT_RETENTION_DAYS=999999
 configure_claude_retention() {
-    local desired settings status current recorded write=false
+    local desired settings target status current recorded write=false why_not="" applied=false
 
     desired=$(get_addon_option 'claude_history_retention_days' "$DEFAULT_RETENTION_DAYS" "${CLAUDE_HISTORY_RETENTION_DAYS:-}")
     if ! [[ "$desired" =~ ^[1-9][0-9]{0,5}$ ]]; then
@@ -439,11 +439,17 @@ configure_claude_retention() {
     fi
 
     settings=$(claude_user_settings)
+    # A symbolic link to a file is followed: the option is written into the
+    # file it points at, and the link stays.
+    target="$settings"
     recorded=$(jq -r '.written // empty' "$RETENTION_STATE" 2>/dev/null) || recorded=""
     status=$(claude_settings_retention "$settings")
     case "$status" in
-        absent | unset)
+        absent | empty | unset)
             write=true
+            ;;
+        dangling)
+            why_not="${settings} is a symbolic link to $(readlink "$settings"), which doesn't exist, and the add-on doesn't create files through links"
             ;;
         value\ *)
             current="${status#value }"
@@ -455,52 +461,56 @@ configure_claude_retention() {
             fi
             ;;
     esac
-    # A symlink would be replaced by a plain file; leave it to its owner.
     if [ "$write" = "true" ] && [ -L "$settings" ]; then
-        bashio::log.warning "Claude history: ${settings} is a symbolic link, so the add-on leaves it alone and doesn't apply claude_history_retention_days"
-        write=false
+        target=$(readlink -f "$settings")
     fi
-
     if [ "$write" = "true" ]; then
-        if write_retention "$settings" "$desired"; then
+        if write_retention "$target" "$desired"; then
             record_retention "$desired"
         else
-            bashio::log.warning "Claude history: could not write cleanupPeriodDays to ${settings}"
+            why_not="the add-on could not write to ${target}"
         fi
     fi
+    [ "$(claude_settings_retention "$settings")" = "value ${desired}" ] && applied=true
 
     # One line on what is in force, and why when it isn't the option.
     claude_retention_in_force
-    if [ -z "$CLAUDE_RETENTION_DAYS" ]; then
-        bashio::log.warning "Claude history: ${CLAUDE_RETENTION_REASON}, so Claude Code skips deleting old transcripts until that is fixed, and the add-on leaves the file untouched; claude_history_retention_days (${desired}) is not applied"
+    if [ -z "$CLAUDE_RETENTION_DAYS" ] && [ "$CLAUDE_RETENTION_SOURCE" = "$settings" ]; then
+        bashio::log.warning "Claude history: ${CLAUDE_RETENTION_REASON}, so Claude Code skips deleting old transcripts until that is fixed. The add-on leaves that file as it is, so claude_history_retention_days (${desired}) is not applied"
+    elif [ -z "$CLAUDE_RETENTION_DAYS" ] && [ "$applied" = "true" ]; then
+        bashio::log.warning "Claude history: ${CLAUDE_RETENTION_REASON}, so Claude Code skips deleting old transcripts until that file is fixed. claude_history_retention_days (${desired}) is set in ${settings} and applies once it is"
+    elif [ -z "$CLAUDE_RETENTION_DAYS" ]; then
+        bashio::log.warning "Claude history: ${CLAUDE_RETENTION_REASON}, so Claude Code skips deleting old transcripts until that file is fixed. claude_history_retention_days (${desired}) is not applied either: ${why_not:-${settings} has a cleanupPeriodDays set by hand}"
     elif [ "$CLAUDE_RETENTION_SOURCE" = "$settings" ] && [ "$CLAUDE_RETENTION_DAYS" = "$desired" ]; then
         bashio::log.info "Claude history: transcripts are kept for $(claude_retention_phrase "$CLAUDE_RETENTION_DAYS"), from claude_history_retention_days"
     elif [ "$CLAUDE_RETENTION_SOURCE" = "$settings" ]; then
         bashio::log.warning "Claude history: transcripts are kept for $(claude_retention_phrase "$CLAUDE_RETENTION_DAYS"), from the cleanupPeriodDays set by hand in ${settings}; claude_history_retention_days (${desired}) is not applied. Remove cleanupPeriodDays from that file to use the option"
     elif [ "$CLAUDE_RETENTION_SOURCE" = "default" ]; then
-        bashio::log.warning "Claude history: transcripts are kept for ${CLAUDE_RETENTION_DAYS} days, Claude Code's default, because the add-on could not apply claude_history_retention_days (${desired})"
+        bashio::log.error "Claude history: Claude Code applies its default retention of ${CLAUDE_RETENTION_DAYS} days and deletes transcripts older than that, because ${why_not:-the add-on could not apply claude_history_retention_days}; claude_history_retention_days (${desired}) is not applied"
+    elif [ "$applied" = "true" ]; then
+        bashio::log.warning "Claude history: transcripts are kept for $(claude_retention_phrase "$CLAUDE_RETENTION_DAYS"), from cleanupPeriodDays in ${CLAUDE_RETENTION_SOURCE}, which takes precedence over claude_history_retention_days (${desired}, set in ${settings})"
     else
-        bashio::log.warning "Claude history: transcripts are kept for $(claude_retention_phrase "$CLAUDE_RETENTION_DAYS"), from cleanupPeriodDays in ${CLAUDE_RETENTION_SOURCE}, which takes precedence over claude_history_retention_days (${desired})"
+        bashio::log.warning "Claude history: transcripts are kept for $(claude_retention_phrase "$CLAUDE_RETENTION_DAYS"), from cleanupPeriodDays in ${CLAUDE_RETENTION_SOURCE}, which takes precedence over ${settings}; claude_history_retention_days (${desired}) is not applied"
     fi
 }
 
-# Set cleanupPeriodDays ($2) in a settings file ($1) that is missing, empty or
-# a JSON object, keeping its other keys, their order and its permissions.
-# The new file is written beside it and moved over it, so Claude never reads
-# a half-written file.
+# Set cleanupPeriodDays ($2) in a settings file ($1) that is missing, empty,
+# only whitespace or a JSON object, keeping its other keys, their order and
+# its permissions. The new file is written beside it and moved over it, so
+# Claude never reads a half-written file.
 write_retention() {
     local file="$1" days="$2" tmp
     mkdir -p "${file%/*}" || return 1
     tmp=$(mktemp "${file}.XXXXXX") || return 1
-    if [ -s "$file" ]; then
+    if [ -e "$file" ]; then
         chmod --reference="$file" "$tmp" 2>/dev/null || true
-        if ! jq --argjson days "$days" '.cleanupPeriodDays = $days' "$file" > "$tmp"; then
-            rm -f "$tmp"
-            return 1
-        fi
     else
         chmod 644 "$tmp"
-        jq -n --argjson days "$days" '{cleanupPeriodDays: $days}' > "$tmp"
+    fi
+    if grep -q '[^[:space:]]' "$file" 2>/dev/null; then
+        jq --argjson days "$days" '.cleanupPeriodDays = $days' "$file" > "$tmp" || { rm -f "$tmp"; return 1; }
+    else
+        jq -n --argjson days "$days" '{cleanupPeriodDays: $days}' > "$tmp" || { rm -f "$tmp"; return 1; }
     fi
     mv "$tmp" "$file" || { rm -f "$tmp"; return 1; }
 }

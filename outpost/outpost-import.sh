@@ -98,9 +98,12 @@ log_prefix="Import"
 # sweep runs, which Home Assistant's log viewer shows in colour like the rest
 # of it) and a terminal; a run whose output is captured, such as an agent's
 # command, gets plain lines in the same format.
+# The background sweeps a plain run starts write into the same captured
+# output, so they inherit the choice.
 PLAIN_LOG=false
-if [ "$MODE" = "import" ] && [ ! -t 1 ]; then
+if [ "${OUTPOST_IMPORT_PLAIN:-}" = "1" ] || { [ "$MODE" = "import" ] && [ ! -t 1 ]; }; then
     PLAIN_LOG=true
+    export OUTPOST_IMPORT_PLAIN=1
 fi
 plain() {
     printf '[%s] %s: %s\n' "$(date +%T)" "$1" "$2"
@@ -472,7 +475,9 @@ import_one() (
     local reader_args=(--kind "$kind" --app "$slug" --label "$short" --home "$HOME_DIR"
         --stage "$stage" --reserve "$RESERVE_BYTES")
     [ "$DRY_RUN" = "true" ] && reader_args+=(--dry-run)
-    if [ "$kind" = "claude" ] && [ -n "$CLAUDE_RETENTION_DAYS" ]; then
+    # Only a plain whole number reaches the reader: working out the retention
+    # must never fail the import.
+    if [ "$kind" = "claude" ] && [[ "$CLAUDE_RETENTION_DAYS" =~ ^[1-9][0-9]{0,15}$ ]]; then
         reader_args+=(--retention-days "$CLAUDE_RETENTION_DAYS")
     fi
 
@@ -660,7 +665,7 @@ main() {
         if [ "$kind" = "claude" ]; then
             # The retention the imported transcripts meet. Outpost's start
             # applies claude_history_retention_days before this runs.
-            claude_retention_in_force
+            claude_retention_in_force || CLAUDE_RETENTION_DAYS=""
             case "$CLAUDE_RETENTION_SOURCE" in
                 default) RETENTION_FROM="Claude Code's default" ;;
                 *) RETENTION_FROM="cleanupPeriodDays in ${CLAUDE_RETENTION_SOURCE}" ;;

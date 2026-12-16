@@ -7,11 +7,17 @@
 # runs that cleanup when it starts, at most about once a day (marker
 # ~/.claude/.last-cleanup).
 #
-# Checked against Claude Code 2.1.347: cleanupPeriodDays must be a whole
-# number from 1 to 9007199254740991 (0 is rejected; some earlier versions
-# took 0 to mean "write no transcripts"). Missing means 30. While a settings
-# file can't be parsed, or the value is invalid, Claude Code skips the
-# cleanup. Local and project settings in /config/.claude override the user's.
+# Checked against Claude Code 2.1.350 run offline (tests/retention.sh repeats
+# the cases that matter): cleanupPeriodDays must be a whole number from 1 to
+# 9007199254740991; an integer-valued literal such as 30.0 or 1e3 counts
+# (0 is rejected; some earlier versions took 0 to mean "write no
+# transcripts"). Missing means 30. Claude Code skips the cleanup while a
+# settings file it reads is malformed JSON, not exactly one JSON object, a
+# directory, or holds a cleanupPeriodDays it rejects (0, 30.5, "30", null).
+# A missing file, a dangling symlink, and a file of only whitespace count as
+# no settings, so the default of 30 applies; a 0-byte user settings file
+# pauses the cleanup, a 0-byte project file doesn't. Local and project
+# settings in /config/.claude override the user's.
 
 # The user settings file Outpost writes the option into. Outpost doesn't set
 # CLAUDE_CONFIG_DIR, so this is ~/.claude under /data/home.
@@ -23,46 +29,50 @@ readonly CLAUDE_DEFAULT_RETENTION=30
 readonly CLAUDE_MAX_RETENTION=9007199254740991
 
 # Classify one settings file ($1). Prints one of:
-#   absent            no such file (or empty)
-#   unreadable        not a regular file, unreadable, or not a JSON object
+#   absent            no such file, or only whitespace
+#   dangling          a symbolic link to nothing (Claude reads it as absent)
+#   empty             0 bytes (pauses the cleanup for the user settings only)
+#   unreadable        a directory or other non-file, malformed JSON, or not
+#                     exactly one JSON object
 #   unset             a JSON object without cleanupPeriodDays
-#   value <days>      a valid cleanupPeriodDays
+#   value <days>      a valid cleanupPeriodDays, as a plain integer
 #   invalid <json>    cleanupPeriodDays that Claude Code rejects
 claude_settings_retention() {
-    local file="$1" raw
-    if [ ! -e "$file" ] && [ ! -L "$file" ]; then
+    local file="$1" kind
+    if [ -L "$file" ] && [ ! -e "$file" ]; then
+        echo dangling
+        return 0
+    fi
+    if [ ! -e "$file" ]; then
         echo absent
         return 0
     fi
-    if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+    if [ ! -f "$file" ]; then
         echo unreadable
         return 0
     fi
     if [ ! -s "$file" ]; then
+        echo empty
+        return 0
+    fi
+    if ! grep -q '[^[:space:]]' "$file" 2>/dev/null; then
         echo absent
         return 0
     fi
-    if ! raw=$(jq -cre 'if type == "object" then (.cleanupPeriodDays // "unset" | tojson) else error end' \
-        "$file" 2>/dev/null); then
+    # Slurped, so a file holding two documents is one answer, not two.
+    if ! kind=$(jq -sre --argjson max "$CLAUDE_MAX_RETENTION" '
+        if length == 1 and (.[0] | type) == "object" then .[0] else error end
+        | if has("cleanupPeriodDays") | not then "unset"
+          elif (.cleanupPeriodDays | type == "number" and . == floor and . >= 1 and . <= $max)
+          then "value \(.cleanupPeriodDays | floor | tostring)"
+          else "invalid \(.cleanupPeriodDays | tojson)" end' "$file" 2>/dev/null); then
         echo unreadable
         return 0
     fi
-    if [ "$raw" = '"unset"' ]; then
-        # `// "unset"` also turns null and false into "unset"; Claude Code
-        # rejects those, so look again.
-        if jq -e 'has("cleanupPeriodDays")' "$file" >/dev/null 2>&1; then
-            echo "invalid $(jq -c '.cleanupPeriodDays' "$file")"
-        else
-            echo unset
-        fi
-        return 0
-    fi
-    if jq -e --argjson max "$CLAUDE_MAX_RETENTION" \
-        '.cleanupPeriodDays | type == "number" and . == floor and . >= 1 and . <= $max' "$file" >/dev/null 2>&1; then
-        echo "value $(jq -r '.cleanupPeriodDays' "$file")"
-    else
-        echo "invalid $(printf '%s' "$raw" | cut -c1-40)"
-    fi
+    case "$kind" in
+        invalid\ *) printf '%s\n' "$kind" | head -n 1 | cut -c1-48 ;;
+        *) printf '%s\n' "$kind" ;;
+    esac
 }
 
 # The retention Claude Code applies in /config. Sets:
@@ -85,9 +95,16 @@ claude_retention_in_force() {
         "$(claude_user_settings)"; do
         status=$(claude_settings_retention "$file")
         case "$status" in
+            empty)
+                if [ "$file" = "$(claude_user_settings)" ]; then
+                    CLAUDE_RETENTION_SOURCE="$file"
+                    CLAUDE_RETENTION_REASON="${file} is empty (0 bytes), which Claude Code reads as broken"
+                    return 0
+                fi
+                ;;
             unreadable)
                 CLAUDE_RETENTION_SOURCE="$file"
-                CLAUDE_RETENTION_REASON="${file} can't be read as JSON"
+                CLAUDE_RETENTION_REASON="${file} isn't a file holding one JSON object"
                 return 0
                 ;;
             invalid\ *)

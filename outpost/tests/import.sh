@@ -13,7 +13,8 @@
 set -euo pipefail
 
 : "${IMAGE:?Set IMAGE to the image to test}"
-# The image the real-securetar backups are built in.
+# The real-securetar backups are built with the host's Python and pip when it
+# has them (GitHub's runners do), else in this image, pulled from Docker Hub.
 PYTHON_IMAGE="${PYTHON_IMAGE:-python:3.13-slim}"
 SECURETAR_VERSION="${SECURETAR_VERSION:-2026.10.0}"
 
@@ -165,11 +166,28 @@ backup malicious.tar "${claude_slug}" malicious
 backup encrypted.tar "${claude_slug}" encrypted
 backup corrupt.tar "${codex_slug}" corrupt
 # The same backups written by the real securetar, as the Supervisor does.
-docker run --rm --volume "${work}:/work" --volume "${here}:/tests:ro" --entrypoint sh "${PYTHON_IMAGE}" -c "
-    pip install --quiet --disable-pip-version-check --root-user-action=ignore --only-binary :all: securetar==${SECURETAR_VERSION} \
-    && python3 -I /tests/make_backup_securetar.py /work/claude-securetar.tar ${claude_slug} claude \
-    && python3 -I /tests/make_backup_securetar.py /work/codex-securetar.tar ${codex_slug} codex
-" || fail "could not build backups with securetar ${SECURETAR_VERSION}"
+securetar_on_host() {
+    local lib="${work}/securetar-lib"
+    python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null || return 1
+    python3 -m pip --version >/dev/null 2>&1 || return 1
+    # --target installs beside the system Python, not into it.
+    python3 -m pip install --quiet --disable-pip-version-check --only-binary :all: --target "${lib}" \
+        "securetar==${SECURETAR_VERSION}" >/dev/null 2>&1 \
+        || python3 -m pip install --quiet --disable-pip-version-check --break-system-packages --only-binary :all: \
+            --target "${lib}" "securetar==${SECURETAR_VERSION}" >/dev/null 2>&1 \
+        || return 1
+    PYTHONPATH="${lib}" python3 -s "${here}/make_backup_securetar.py" "${work}/claude-securetar.tar" "${claude_slug}" claude \
+        && PYTHONPATH="${lib}" python3 -s "${here}/make_backup_securetar.py" "${work}/codex-securetar.tar" "${codex_slug}" codex
+}
+if securetar_on_host; then
+    echo "note: built the securetar backups with the host's Python"
+else
+    docker run --rm --volume "${work}:/work" --volume "${here}:/tests:ro" --entrypoint sh "${PYTHON_IMAGE}" -c "
+        pip install --quiet --disable-pip-version-check --root-user-action=ignore --only-binary :all: securetar==${SECURETAR_VERSION} \
+        && python3 -I /tests/make_backup_securetar.py /work/claude-securetar.tar ${claude_slug} claude \
+        && python3 -I /tests/make_backup_securetar.py /work/codex-securetar.tar ${codex_slug} codex
+    " || fail "could not build backups with securetar ${SECURETAR_VERSION}"
+fi
 echo '[]' | put backups.json
 scenario
 
@@ -368,10 +386,24 @@ run_import --only claude --dry-run || fail "the short-retention dry run failed: 
 out_has "3 of the files it would import are older than the 1-day history retention in force (cleanupPeriodDays in /data/home/.claude/settings.json), so Claude Code would delete them the next time it starts"
 run_import --only claude || fail "the short-retention run failed: $(cat "${work}/out")"
 out_has "3 of the imported files are older than the 1-day history retention in force (cleanupPeriodDays in /data/home/.claude/settings.json), so Claude Code deletes them the next time it starts"
-in_addon 'printf "{\"cleanupPeriodDays\": 999999}\n" > /data/home/.claude/settings.json'
+# A session folder goes with its transcript: with the transcript here newer
+# than the retention, the old files coming into its folder are not counted.
+session_dir="/data/home/${session%.jsonl}"
+in_addon "touch /data/home/${session} && rm -rf ${session_dir}"
+run_import --only claude || fail "the session-folder run failed: $(cat "${work}/out")"
+out_has "${claude_slug}: imported 2 new file(s)"
+grep -qF "older than the" "${work}/out" && fail "a session folder was dated by its own files, not its recent transcript: $(cat "${work}/out")"
+# An integer-valued literal that Claude Code accepts (1.0) is read as 1, and
+# doesn't break the import.
+in_addon 'rm -rf /data/home/.claude/projects/-config && printf "{\"cleanupPeriodDays\": 1.0}\n" > /data/home/.claude/settings.json'
+run_import --only claude || fail "the run with cleanupPeriodDays 1.0 failed: $(cat "${work}/out")"
+out_has "3 of the imported files are older than the 1-day history retention in force"
+# With a long retention, nothing that is imported is counted.
+in_addon 'rm -rf /data/home/.claude/projects/-config && printf "{\"cleanupPeriodDays\": 999999}\n" > /data/home/.claude/settings.json'
 run_import --only claude || fail "the long-retention run failed"
+out_has "${claude_slug}: imported 6 new file(s)"
 grep -qF "older than the" "${work}/out" && fail "files were reported as expiring with a long retention: $(cat "${work}/out")"
-pass "the summary counts imported transcripts older than the retention in force, and Claude's deletion"
+pass "the summary counts imported transcripts older than the retention in force, dating session folders by their transcript"
 
 # 6. A malicious archive: links, devices and escaping paths are refused;
 # awkward names and times don't break the import or the log.

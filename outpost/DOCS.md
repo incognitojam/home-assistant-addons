@@ -126,9 +126,10 @@ Claude Code deletes its own session transcripts (with their subagent transcripts
 
 The **Claude history retention (days)** option sets that number. Its default, 999999, keeps history effectively forever. At every start, before T3 Code or the import can start Claude, the add-on writes it as `cleanupPeriodDays` into Claude's user settings, `/data/home/.claude/settings.json`, which every Claude Code process here reads. The log's `Claude history:` line says which retention is in force and where it comes from.
 
-- The add-on changes only that one key, only when needed, and keeps your other Claude settings. It replaces the file in one step, so Claude never reads a half-written file.
+- The add-on changes only that one key, only when needed, and keeps your other Claude settings and the file's permissions. It replaces the file in one step, so Claude never reads a half-written file. If the file is a symbolic link to another file, the add-on writes into that file and keeps the link.
 - It remembers the value it wrote (in `/data/outpost/claude-retention.json`). A different `cleanupPeriodDays` that you put in that file yourself is kept: the log names it and says the option isn't applied. Remove it from the file to use the option again.
-- A settings file that isn't valid JSON is left untouched, and the log says so. Claude Code also skips its cleanup while one of its settings files can't be read, or holds a `cleanupPeriodDays` it rejects, such as `0`.
+- A settings file that isn't one valid JSON object is left untouched, and the log says so. Claude Code skips its cleanup while one of its settings files is like that, or holds a `cleanupPeriodDays` it rejects (such as `0`, `30.5` or `"30"`), so nothing is deleted until it is fixed.
+- A symbolic link to a file that doesn't exist is left alone too, but Claude Code reads it as no settings and applies its default of 30 days. The log says so as an error; remove the link, or point it at a file, and restart.
 - A `cleanupPeriodDays` in `/config/.claude/settings.json` or `/config/.claude/settings.local.json` takes precedence over the user settings, for Claude in `/config`. The log says when one does.
 - Lowering the option makes Claude delete older transcripts within about a day. Deleted transcripts can't be recovered from Outpost, only from a backup, or from the terminal add-on while it is installed (see above).
 - If you set a **CLAUDE_CONFIG_DIR path** for Claude in T3 Code's provider settings, Claude reads its settings from there, and this option doesn't reach it.

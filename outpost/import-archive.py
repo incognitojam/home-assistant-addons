@@ -191,16 +191,33 @@ def kind_of(final):
     return "other"
 
 
-def claude_cleans(final):
-    """Whether Claude Code's transcript cleanup covers this file: a session
-    transcript in the project folder, or anything in a session's folder,
-    except the memory folder. Other files at the top are left alone."""
+def claude_session_of(final):
+    """For a file Claude Code's transcript cleanup covers, the relative path
+    of the transcript it is dated by, else None. A session transcript in the
+    project folder is dated by itself; anything in a session's folder by
+    that session's transcript, as Claude removes the folder with it (checked
+    with Claude Code 2.1.350). The memory folder and other files at the top
+    are left alone."""
     if not final.startswith(CLAUDE_PROJECT):
-        return False
+        return None
     parts = final[len(CLAUDE_PROJECT):].split("/")
     if parts[0] == "memory":
-        return False
-    return len(parts) > 1 or parts[0].endswith(".jsonl")
+        return None
+    if len(parts) > 1:
+        return f"{CLAUDE_PROJECT}{parts[0]}.jsonl"
+    return final if parts[0].endswith(".jsonl") else None
+
+
+def transcript_mtime(home, rel, staged, outcomes):
+    """The modification time a transcript has after this import: the
+    incoming one's if it is placed, else the one already here, else None."""
+    if outcomes.get(rel) in ("new", "updated"):
+        return staged[rel]["mtime"]
+    try:
+        st = os.lstat(os.path.join(home, rel))
+    except FileNotFoundError:
+        return None
+    return st.st_mtime if stat.S_ISREG(st.st_mode) else None
 
 
 def place(home, rel, item, label, dry_run):
@@ -353,17 +370,18 @@ def run(args):
         raise Fail(1, "the backup is incomplete")
 
     summary["withheld_names"].sort()
+    outcomes = {}
+    placed = []
     for rel in sorted(staged):
         item = staged[rel]
         outcome, final = place(home, rel, item, args.label, args.dry_run)
+        outcomes[rel] = outcome
         summary[outcome] += 1
         summary["files"] += 1
         if outcome in ("new", "updated", "renamed"):
             summary["bytes"] += item["size"]
             summary["kinds"][kind_of(final)] += 1
-            if (cutoff is not None and item["mtime"] is not None and item["mtime"] < cutoff
-                    and claude_cleans(final)):
-                summary["expiring"] += 1
+            placed.append((final, item))
             if final.startswith(MEMORY_DIRS):
                 # Whole names (a file name is at most 255 bytes): the log
                 # wraps the list between names, never inside one.
@@ -371,6 +389,18 @@ def run(args):
                 summary["memory"].append(name)
                 if outcome == "renamed":
                     summary["renamed_memory"].append(name)
+    if cutoff is not None:
+        for final, item in placed:
+            session = claude_session_of(final)
+            if session is None:
+                continue
+            dated = transcript_mtime(home, session, staged, outcomes)
+            # A session folder without a transcript goes by its own files'
+            # dates (approximately what Claude does with such leftovers).
+            if dated is None:
+                dated = item["mtime"]
+            if dated is not None and dated < cutoff:
+                summary["expiring"] += 1
     print(json.dumps(summary))
 
 
