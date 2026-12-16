@@ -675,6 +675,23 @@ print_pairing_code() {
     bashio::log.warning "Could not create a pairing code; restart the add-on to try again"
 }
 
+# Every start sweeps away temporary backups an interrupted import may have
+# left (they hold the old add-on's sign-ins); with import_terminal_addons on,
+# it also imports session history and memory from this repository's terminal
+# add-ons, once per source add-on (recorded in /data/outpost/imports.json).
+# Both run in the background, quietly when there is nothing to do: the import
+# waits for the Supervisor to finish starting, which at boot is after this
+# add-on starts.
+start_import() {
+    local enabled
+    enabled=$(get_addon_option 'import_terminal_addons' 'false' "${IMPORT_TERMINAL_ADDONS:-}")
+    if [ "$enabled" = "true" ]; then
+        /usr/local/bin/outpost-import --startup &
+    else
+        /usr/local/bin/outpost-import --sweep &
+    fi
+}
+
 start_server() {
     local lan_access host_args
     lan_access=$(get_addon_option 'lan_access' 'false' "${LAN_ACCESS:-}")
@@ -727,6 +744,7 @@ main() {
     configure_oauth_token
     install_agent_context
     request_t3_connect
+    start_import
     start_server
 }
 
