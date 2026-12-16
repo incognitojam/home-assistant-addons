@@ -39,10 +39,12 @@ version_gt() {
 t3_release="${T3_RELEASE_OVERRIDE:-}"
 if [[ -z "${t3_release}" ]]; then
     # GitHub's latest release is the stable channel; nightlies are prereleases.
+    # UPSTREAM_TOKEN is the workflow's read-only GITHUB_TOKEN, never the App
+    # token: it only avoids the anonymous rate limit, which GitHub-hosted
+    # runners share by IP address.
     auth=()
-    if [[ -n "${GH_TOKEN:-}" ]]; then
-        # Authenticated requests aren't subject to the low anonymous rate limit.
-        auth=(-H "Authorization: Bearer ${GH_TOKEN}")
+    if [[ -n "${UPSTREAM_TOKEN:-}" ]]; then
+        auth=(-H "Authorization: Bearer ${UPSTREAM_TOKEN}")
     fi
     t3_release="$(curl -fsSL "${auth[@]}" "https://api.github.com/repos/${repo}/releases/latest" | jq -r .tag_name)"
 fi
