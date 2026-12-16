@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.7
+
+- The add-on's own state files move from `/data/t3-code-*` into `/data/outpost/` on this update. Names, the T3 Connect request and the access-mode setting carry over unchanged.
+- Pairing codes and the add-on's short-lived sessions are labelled "Outpost" in T3 Code's list of connections.
+
 ## 0.0.6
 
 - Commands installed into the add-on's data (by npm, an agent or a provider) can no longer replace the image's own `t3`, `ha`, `git`, `jq`, `node` or `npm`, or stop the add-on from starting.

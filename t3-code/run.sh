@@ -7,6 +7,8 @@ set -o pipefail
 readonly PORT=3773
 readonly T3_HOME=/data/t3
 readonly PAIRING_TTL=10m
+# The add-on's own state (not T3 Code's, which is in $T3_HOME).
+readonly OUTPOST_STATE_DIR=/data/outpost
 # The image's own command directories; /command holds s6's tools.
 readonly SYSTEM_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/command
 export PATH="$SYSTEM_PATH"
@@ -47,6 +49,32 @@ get_addon_option() {
     printf '%s\n' "$value"
 }
 
+# Earlier trial builds kept the add-on's state as /data/t3-code-* files. Move
+# each into /data/outpost under its new name, once: only when the old file
+# exists and the new one doesn't, so it is safe to run on every start and
+# with any subset of files present.
+migrate_state() {
+    local pair old new moved=0
+    for pair in \
+        "t3-code-names.json:names.json" \
+        "t3-code-connect.json:connect.json" \
+        "t3-code-options-seen.json:options-seen.json" \
+        "t3-code-runtime-mode-set:runtime-mode-set"; do
+        old="/data/${pair%%:*}"
+        new="${OUTPOST_STATE_DIR}/${pair##*:}"
+        if [ -e "$old" ] && [ ! -e "$new" ]; then
+            if mv "$old" "$new"; then
+                moved=$((moved + 1))
+            else
+                bashio::log.warning "Could not move ${old} to ${new}"
+            fi
+        fi
+    done
+    if [ "$moved" -gt 0 ]; then
+        bashio::log.info "Moved ${moved} state file(s) from an earlier build into ${OUTPOST_STATE_DIR}"
+    fi
+}
+
 # Everything T3 Code and the agents keep (T3's database, pairings and T3
 # Connect key, the Claude and Codex installs T3 sets up, and their sign-ins)
 # lives under /data, which survives restarts and updates.
@@ -54,6 +82,7 @@ init_environment() {
     bashio::log.info "Initializing Outpost in /data..."
 
     if ! mkdir -p \
+        "$OUTPOST_STATE_DIR" \
         /data/home/.local/bin \
         /data/.config \
         /data/.cache \
@@ -64,7 +93,8 @@ init_environment() {
         bashio::log.error "Failed to create persistent directories in /data"
         exit 1
     fi
-    chmod 700 /data/home "$T3_HOME"
+    chmod 700 /data/home "$T3_HOME" "$OUTPOST_STATE_DIR"
+    migrate_state
 
     export HOME=/data/home
     export XDG_CONFIG_HOME=/data/.config
@@ -95,7 +125,7 @@ init_environment() {
 # state file records what it set last time (and the project's id), so a later
 # change of the Home Assistant name follows through only while the current
 # name is still exactly that; any other name is the owner's.
-readonly NAMES_STATE=/data/t3-code-names.json
+readonly NAMES_STATE="${OUTPOST_STATE_DIR}/names.json"
 # Only on an install without that state file (trial builds before it
 # existed), these names count as the add-on's: "Home Assistant" and
 # "<name> (Home Assistant)" for the environment, "config", "Home Assistant",
@@ -143,7 +173,7 @@ configured_name() {
 server_api() {
     local scope="$1" method="$2" path="$3" body="${4:-}"
     local session token session_id output status=0
-    session=$(t3 auth session issue --scope "$scope" --ttl 2m --label "Add-on naming" --json 2>/dev/null) || return 1
+    session=$(t3 auth session issue --scope "$scope" --ttl 2m --label "Outpost naming" --json 2>/dev/null) || return 1
     token=$(jq -r '.token // empty' <<< "$session")
     session_id=$(jq -r '.sessionId // empty' <<< "$session")
     # The header goes to curl on stdin, so the bearer never appears on a
@@ -303,7 +333,7 @@ apply_names() {
 # its defaults, so a missing defaultRuntimeMode means the owner never changed
 # it; any value present is the owner's and is kept. After the first run the
 # add-on never touches it again, so choosing full access later sticks.
-readonly RUNTIME_MODE_MARKER=/data/t3-code-runtime-mode-set
+readonly RUNTIME_MODE_MARKER="${OUTPOST_STATE_DIR}/runtime-mode-set"
 seed_runtime_mode() {
     local settings="$T3_HOME/userdata/settings.json" current tmp
 
@@ -393,7 +423,7 @@ configure_git() {
 
 # Remember which options had a value at the last start (not the values), so a
 # value that disappears without the owner clearing it is pointed out.
-readonly OPTIONS_SEEN=/data/t3-code-options-seen.json
+readonly OPTIONS_SEEN="${OUTPOST_STATE_DIR}/options-seen.json"
 option_was_set() {
     [ "$(jq -r --arg key "$1" '.[$key] // false' "$OPTIONS_SEEN" 2>/dev/null)" = "true" ]
 }
@@ -563,7 +593,7 @@ connect_state_unknown() {
 # Hashes of the full email address of the pending request and of the one the
 # machine was linked with. An empty argument clears that field, except that
 # linking keeps the requested address as the linked one.
-readonly CONNECT_STATE=/data/t3-code-connect.json
+readonly CONNECT_STATE="${OUTPOST_STATE_DIR}/connect.json"
 save_connect_state() {
     local tmp
     tmp=$(mktemp "${CONNECT_STATE}.XXXXXX") || return 0
@@ -651,7 +681,7 @@ print_pairing_code() {
     fi
 
     for _ in $(seq 1 60); do
-        if output=$(t3 auth pairing create --ttl "$PAIRING_TTL" --label "Add-on log" "${base_args[@]}" --json 2>/dev/null); then
+        if output=$(t3 auth pairing create --ttl "$PAIRING_TTL" --label "Outpost log" "${base_args[@]}" --json 2>/dev/null); then
             token=$(jq -r '.credential // empty' <<< "$output" 2>/dev/null) || token=""
             expires=$(jq -r '.expiresAt // empty' <<< "$output" 2>/dev/null) || expires=""
             pair_url=$(jq -r '.pairUrl // empty' <<< "$output" 2>/dev/null) || pair_url=""

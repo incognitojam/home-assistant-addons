@@ -31,7 +31,7 @@ cleanup() {
     for c in "${containers[@]}"; do
         docker rm -f "${c}" >/dev/null 2>&1 || true
     done
-    docker volume rm -f "${run_id}-data" "${run_id}-data2" "${config_volume}" >/dev/null 2>&1 || true
+    docker volume rm -f "${run_id}-data" "${run_id}-data2" "${run_id}-data3" "${config_volume}" >/dev/null 2>&1 || true
     exit "${status}"
 }
 trap cleanup EXIT
@@ -163,7 +163,7 @@ mode="$(docker exec "${run_id}-a" jq -r '.defaultRuntimeMode // empty' /data/t3/
 [[ "${mode}" == "auto" ]] || fail "new threads default to '${mode}', expected auto"
 wait_for_log "${run_id}-a" 'Naming: /config project icon set' 60
 sessions="$(docker exec "${run_id}-a" t3 auth session list --json \
-    | jq '[(if type == "array" then .[] else .sessions[] end) | select(.client.label? == "Add-on naming")] | length')"
+    | jq '[(if type == "array" then .[] else .sessions[] end) | select(.client.label? == "Outpost naming")] | length')"
 [[ "${sessions}" == "0" ]] || fail "${sessions} naming session(s) left active"
 pass "new threads default to auto, and the naming sessions are revoked"
 
@@ -330,5 +330,59 @@ pass "an over-long environment_name falls back to the default, and a legacy tria
 mode="$(docker exec "${run_id}-d" jq -r '.defaultRuntimeMode // empty' /data/t3/userdata/settings.json)"
 [[ "${mode}" == "full-access" ]] || fail "the owner's default mode was changed to '${mode}'"
 pass "an access mode the owner already chose is not changed"
+
+# 5. State from earlier trial builds, kept as /data/t3-code-* files: each is
+# moved to /data/outpost and still honoured, and a second start moves nothing.
+# - the access-mode marker: the add-on must not seed auto again;
+# - names.json: environment_name was "Applied Before" and now is the default,
+#   so the add-on must rename;
+# - options-seen.json: a token was set last time and isn't now, so the log
+#   must warn;
+# - connect.json: just moved.
+docker rm -f "${run_id}-d" >/dev/null
+volume="${run_id}-data3"
+docker volume create "${volume}" >/dev/null
+docker run --rm --volume "${volume}:/data" --entrypoint bash "${IMAGE}" -c '
+    mkdir -p /data/t3/userdata
+    printf "{\"environmentName\":\"Applied Before\"}" > /data/t3/userdata/settings.json
+    printf "{\"environment\":\"Applied Before\",\"project\":\"\",\"icon\":true,\"option\":\"Applied Before\"}" > /data/t3-code-names.json
+    printf "{\"claude_code_oauth_token\":true}" > /data/t3-code-options-seen.json
+    printf "{\"requested\":\"0000\"}" > /data/t3-code-connect.json
+    touch /data/t3-code-runtime-mode-set
+' >/dev/null 2>&1
+start "${run_id}-e"
+wait_for_log "${run_id}-e" 'Listening on http://127\.0\.0\.1:3773'
+wait_for_log "${run_id}-e" 'Naming: environment is now' 90
+logs="$(docker logs "${run_id}-e" 2>&1)"
+grep -qF -e 'Moved 4 state file(s) from an earlier build into /data/outpost' <<< "${logs}" \
+    || fail "the old state files were not reported as moved"
+state="$(docker exec "${run_id}-e" bash -c '
+    ls /data/t3-code-* 2>/dev/null | wc -l
+    ls /data/outpost | tr "\n" " "
+    echo
+    jq -r ".defaultRuntimeMode // \"unset\"" /data/t3/userdata/settings.json
+')"
+[[ "${state}" == $'0\nconnect.json names.json options-seen.json runtime-mode-set \nunset' ]] \
+    || fail "unexpected state after migration: ${state}"
+grep -qF -e 'claude_code_oauth_token was set at the last start and is empty now' <<< "${logs}" \
+    || fail "the moved options-seen.json was not honoured"
+got="$(docker exec "${run_id}-e" jq -r .environmentName /data/t3/userdata/settings.json)"
+[[ "${got}" == "Home Assistant" ]] || fail "the moved names.json was not honoured: environment is '${got}'"
+pass "state files from earlier builds move to /data/outpost and are still honoured"
+
+# A second start: nothing moves, even with an old file present again next to
+# its new counterpart, which stays as it was.
+docker exec "${run_id}-e" bash -c 'printf "{\"requested\":\"stale\"}" > /data/t3-code-connect.json'
+before="$(docker exec "${run_id}-e" bash -c 'cat /data/outpost/connect.json; md5sum /data/outpost/* | cut -c1-32')"
+docker restart -t 5 "${run_id}-e" >/dev/null
+wait_for_log "${run_id}-e" 'Naming: using' 90
+after="$(docker exec "${run_id}-e" bash -c 'cat /data/outpost/connect.json; md5sum /data/outpost/* | cut -c1-32')"
+moves="$(docker logs "${run_id}-e" 2>&1 | grep -c 'from an earlier build')"
+[[ "${moves}" == "1" ]] || fail "a later start moved state again (${moves} moves logged)"
+docker exec "${run_id}-e" test -e /data/t3-code-connect.json \
+    || fail "an old file next to its new counterpart was removed"
+[[ "$(head -n 1 <<< "${after}")" == "$(head -n 1 <<< "${before}")" ]] \
+    || fail "the moved connect.json was overwritten by an old file"
+pass "a second start moves nothing"
 
 echo "All startup checks passed"
