@@ -119,6 +119,8 @@ Everything persists in the add-on's private storage, `/data`, and survives resta
 - `/data/home`: the home directory, with the Claude Code and Codex installations and their sign-ins (`.claude`, `.codex`).
 - `/data/npm`: global npm packages agents install, such as MCP servers. The image includes `npm`, `npx` and `sqlite3`. Commands installed here or in `/data/home/.local/bin` are found after the image's own, so they can't replace `t3`, `ha`, `git`, `node`, `npm` or any other command the image provides.
 - `/data/options.json`: written by the Supervisor at each start, with your options, including the Claude token. The add-on reads its options from this file, and passes the token to T3 Code in its environment, so agents can read it with `env`.
+- `/data/outpost`: the add-on's own small state files. They record the names and icon it last applied (`names.json`), which email a T3 Connect request was made for, as a hash (`connect.json`), which options had a value at the last start (`options-seen.json`), and that the default access mode was set once (`runtime-mode-set`).
+- `/data/.config`, `/data/.cache` and `/data/.local`: the XDG directories, beside `/data/home` rather than inside it.
 
 Add-on backups include all of this: your T3 Code history, provider sign-ins, and the Claude token. Protect backups with encryption. A backup restores only into this same add-on.
 
