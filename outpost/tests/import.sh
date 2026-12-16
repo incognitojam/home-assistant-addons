@@ -225,7 +225,7 @@ out_has "${claude_slug}: imported 6 new file(s), 0 updated and 0 copie(s)"
 out_has "${codex_slug}: imported 5 new file(s), 0 updated and 0 copie(s)"
 out_has "${claude_slug}: memory files: MEMORY.md, lights.md, token-rotation.md"
 out_has "${codex_slug}: memory files: MEMORY.md, memory_summary.md, 2026-11-01.md"
-out_has "${claude_slug}: left out 7 sign-in or configuration file(s)"
+out_has "${claude_slug}: left out 7 file(s) whose names look like sign-ins, keys or settings: .env.local, Auth.json, auth.json.bak, credentials.json, id_rsa, server.PEM, settings.local.json"
 out_has "Signing in is not carried over"
 expected="$(cat <<'EOF'
 .claude/projects/-config/0b2f9c1e-1111-4222-8333-944455556666.jsonl
@@ -444,6 +444,34 @@ grep -q 'left by an interrupted import' <<< "$(docker logs "${addon}" 2>&1)" \
 [[ "$(backups_left)" == "0" ]] || fail "the killed import's backup is still there: $(cat "${work}/backups.json")"
 in_addon 'test ! -e /data/outpost/import-pending.json' || fail "the pending record was not cleared"
 pass "a backup still being made when the add-on is killed is deleted by the next start"
+
+# The add-on was killed before the Supervisor answered: only the name was
+# recorded, and the backup is listed only 30 seconds later. One restart is
+# enough, and the add-on starts without waiting for it.
+name="outpost-import-tmp-claude_terminal-0123456789ab"
+jq -n --arg name "${name}" --argjson at "$(date +%s)" '{($name): {job: "", slug: "", at: $at}}' \
+    | docker exec -i "${addon}" bash -c 'cat > /data/outpost/import-pending.json'
+jq -n --arg name "${name}" --argjson due "$(( $(date +%s) + 30 ))" '{"0000000000000000000000000000abcd": {done: false, finish_at: $due,
+    backup: {slug: "eeee5555", name: $name, date: "2026-01-01", type: "partial", protected: false, addons: []}}}' | put jobs.json
+docker kill --signal KILL "${addon}" >/dev/null
+docker start "${addon}" >/dev/null
+started="$(date +%s)"
+wait_log 'Listening on http' 90
+(( $(date +%s) - started < 25 )) || fail "the add-on start waited for the sweep"
+[[ "$(backups_left)" == "0" ]] || fail "the backup was listed early: $(cat "${work}/backups.json")"
+for _ in $(seq 1 90); do
+    grep -q 'deleted temporary backup eeee5555' <<< "$(docker logs "${addon}" 2>&1)" && break
+    sleep 1
+done
+grep -q 'deleted temporary backup eeee5555' <<< "$(docker logs "${addon}" 2>&1)" \
+    || fail "a backup recorded only by name was not deleted after one restart"
+[[ "$(backups_left)" == "0" ]] || fail "the backup recorded by name is still there: $(cat "${work}/backups.json")"
+for _ in $(seq 1 10); do
+    in_addon 'test ! -e /data/outpost/import-pending.json' && break
+    sleep 1
+done
+in_addon 'test ! -e /data/outpost/import-pending.json' || fail "the name-only record was not cleared"
+pass "a backup recorded only by name, listed later, is deleted after one restart without delaying the start"
 
 # 9. At startup with the option on, while Home Assistant is still starting
 # (and one more refusal after): it waits, imports once, and a restart repeats

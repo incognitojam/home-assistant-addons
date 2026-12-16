@@ -237,6 +237,8 @@ def read_inner(inner, allowlist, stage, home, dry_run, reserve, summary):
             continue
         if is_denied(rel):
             summary["withheld"] += 1
+            if len(summary["withheld_names"]) < 20:
+                summary["withheld_names"].append(printable(rel.rsplit("/", 1)[-1]))
             continue
 
         # Hash the incoming file's first bytes too, when a shorter transcript
@@ -285,7 +287,7 @@ def run(args):
     home = os.path.realpath(args.home)
     summary = {
         "files": 0, "bytes": 0, "new": 0, "identical": 0, "updated": 0, "renamed": 0,
-        "blocked": 0, "rejected": 0, "withheld": 0, "memory": [], "renamed_memory": [],
+        "blocked": 0, "rejected": 0, "withheld": 0, "withheld_names": [], "memory": [], "renamed_memory": [],
     }
     wanted = {f"{args.app}.tar.gz": "gz", f"{args.app}.tar": ""}
     outer = tarfile.open(fileobj=sys.stdin.buffer, mode="r|")
@@ -317,6 +319,7 @@ def run(args):
     if not complete:
         raise Fail(1, "the backup is incomplete")
 
+    summary["withheld_names"].sort()
     for rel in sorted(staged):
         item = staged[rel]
         outcome, final = place(home, rel, item, args.label, args.dry_run)

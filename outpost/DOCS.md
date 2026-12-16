@@ -82,7 +82,7 @@ What is copied:
 
 Imported sessions don't appear as T3 Code threads, for either agent. They are there for agents to read, and in the agents' own session lists.
 
-Only those folders are read. Within them, files whose names look like sign-ins, keys or settings (such as `auth.json`, `.credentials.json`, `credentials.json`, `.env`, `settings.json`, `id_rsa`, `*.pem` and `*.key`, in any letter case and with any suffix such as `.bak`) are left out too.
+Only those folders are read. Within them, files whose names look like sign-ins, keys or settings (such as `auth.json`, `.credentials.json`, `credentials.json`, `.env`, `settings.json`, `id_rsa`, `*.pem` and `*.key`, in any letter case and with any suffix such as `.bak`) are left out too, and the log names them.
 
 What isn't copied: sign-ins (sign in again in **Settings → Providers**, or set the long-lived token option here again), settings and MCP servers, Claude's other projects and prompt history, Codex's `config.toml`, global `AGENTS.md`, prompt history and databases, and the installed agents and npm packages. `/config/CLAUDE.md` and `/config/AGENTS.md` are in `/config`, so Outpost's agents already read them.
 
@@ -101,9 +101,11 @@ Existing files are kept:
 
 So running the import again copies only what changed in the old add-on since the last time.
 
+Don't run the import while a session that was imported is open in an Outpost thread: the import could replace its transcript while the agent is still writing to it.
+
 How it works: Outpost asks the Supervisor for a partial backup of just that add-on, unencrypted and in Home Assistant's local backup storage. It reads only the files above from the backup's download, without storing the backup, and deletes the backup as soon as it is done, also when something fails. Only add-ons installed from this same repository are read.
 
-While it exists, usually for seconds to a few minutes, that backup contains the old add-on's whole data, **including its sign-ins, unencrypted**. It shows in **Settings → System → Backups** with a name starting `outpost-import-tmp-`, and an add-on that copies new backups elsewhere (for example to cloud storage) could copy it off the machine in that time. If that matters to you, pause such an add-on during the import, and remove any copy it made. If the add-on is stopped or restarted during an import, the backup is deleted when it starts again, once the Supervisor has finished making it. Every start of the add-on looks for such leftovers, whether or not the option is on.
+While it exists, usually for seconds to a few minutes, that backup contains the old add-on's whole data, **including its sign-ins, unencrypted**. It shows in **Settings → System → Backups** with a name starting `outpost-import-tmp-`, and an add-on that copies new backups elsewhere (for example to cloud storage) could copy it off the machine in that time. If that matters to you, pause such an add-on during the import, and remove any copy it made. If the add-on is stopped or restarted during an import, the backup is deleted when it starts again, once the Supervisor has finished making it. Every start of the add-on looks for such leftovers, whether or not the option is on. If the Supervisor itself restarts, or the power fails, while the backup is being made, it can leave a partial file in Home Assistant's backup folder that no backup list shows and Outpost can't delete; it would have to be removed from the host.
 
 The backup holds the old add-on's whole data, including its Claude Code or Codex installation, so it needs some free disk space for a short time. The Supervisor refuses to make backups with less than 2 GB free, and then raises a repair about disk space. Outpost also stops if less than 256 MB would remain free in its own data.
 

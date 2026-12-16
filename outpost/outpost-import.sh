@@ -53,6 +53,11 @@ readonly RESERVE_BYTES="${OUTPOST_IMPORT_RESERVE_BYTES:-$((256 * 1024 * 1024))}"
 readonly RUNNING_WAIT="${OUTPOST_IMPORT_RUNNING_WAIT:-1800}"
 readonly BACKUP_WAIT="${OUTPOST_IMPORT_BACKUP_WAIT:-7200}"
 readonly POLL_MAX="${OUTPOST_IMPORT_POLL_MAX:-60}"
+# A pending record without a job id (the add-on stopped before the request
+# was answered) may stand for a backup that is still being made, which the
+# Supervisor doesn't list until it is finished. Such a record is kept, and
+# swept for by name, for this long after it was written.
+readonly NAME_GRACE="${OUTPOST_IMPORT_NAME_GRACE:-3600}"
 
 MODE=import
 DRY_RUN=false
@@ -137,9 +142,11 @@ update_json() {
     mv "$tmp" "$file" || { rm -f "$tmp"; return 1; }
 }
 
+# Record a temporary backup: $1 name, $2 job id, $3 slug. The time of the
+# first record is kept, for NAME_GRACE.
 pending_set() {
-    update_json "$PENDING" '.[$name] = {job: $job, slug: $slug}' \
-        --arg name "$1" --arg job "${2:-}" --arg slug "${3:-}"
+    update_json "$PENDING" '.[$name] = {job: $job, slug: $slug, at: (.[$name].at // $now)}' \
+        --arg name "$1" --arg job "${2:-}" --arg slug "${3:-}" --argjson now "$(date +%s)"
 }
 
 pending_remove() {
@@ -156,15 +163,20 @@ delete_backup() {
 }
 
 # Wait for a backup job to finish. Sets JOB_SLUG (the backup's slug, once
-# known) and JOB_ERROR. Returns 0 when it finished, 1 on timeout or when the
-# job can't be read (2 if it no longer exists).
+# known) and JOB_ERROR. With $3, the pending record of that name gets the
+# slug as soon as the job reports it. Returns 0 when it finished, 1 on
+# timeout or when the job can't be read (2 if it no longer exists).
 wait_for_job() {
-    local job="$1" limit="$2" waited=0 delay=2 done_
+    local job="$1" limit="$2" name="${3:-}" waited=0 delay=2 done_ reference
     JOB_SLUG=""
     JOB_ERROR=""
     while true; do
         if api GET "/jobs/${job}"; then
-            JOB_SLUG=$(jq -r '.reference // empty' <<< "$API_DATA")
+            reference=$(jq -r '.reference // empty' <<< "$API_DATA")
+            if [ -n "$reference" ] && [ "$reference" != "$JOB_SLUG" ]; then
+                JOB_SLUG="$reference"
+                [ -n "$name" ] && pending_set "$name" "$job" "$JOB_SLUG"
+            fi
             done_=$(jq -r '.done // false' <<< "$API_DATA")
             if [ "$done_" = "true" ]; then
                 JOB_ERROR=$(sanitize "$(jq -r '[.errors[]? | (.message // "unknown error")] | join("; ")' <<< "$API_DATA")")
@@ -182,9 +194,13 @@ wait_for_job() {
 
 # Delete every temporary backup this command made: recorded ones (waiting
 # for those still being made) and any whose name matches the generated
-# pattern. Quiet when there is nothing to delete.
+# pattern. Quiet when there is nothing to delete. Sets SWEEP_WAITING when
+# records without a job are still within NAME_GRACE, so their backups may
+# yet appear.
+SWEEP_WAITING=false
 sweep() {
-    local names name job slug status backups
+    local names name job slug status backups at
+    SWEEP_WAITING=false
     if [ -f "$PENDING" ]; then
         names=$(jq -r 'keys[]' "$PENDING" 2>/dev/null) || names=""
         while IFS= read -r name; do
@@ -193,7 +209,7 @@ sweep() {
             slug=$(jq -r --arg n "$name" '.[$n].slug // empty' "$PENDING")
             if [ -n "$job" ]; then
                 status=0
-                wait_for_job "$job" "$BACKUP_WAIT" || status=$?
+                wait_for_job "$job" "$BACKUP_WAIT" "$name" || status=$?
                 if [ "$status" -eq 1 ]; then
                     warn "a temporary backup is still being made; it is deleted at the next start"
                     continue
@@ -229,18 +245,40 @@ sweep() {
     done < <(jq -r --arg re "$BACKUP_NAME_RE" \
         '.backups[]? | select((.name // "") | test($re)) | [.slug, .name] | @tsv' <<< "$backups")
     # Records whose backup never appeared (refused, or failed and removed by
-    # the Supervisor) are done with once no such backup is listed.
+    # the Supervisor) are done with once no such backup is listed: with a
+    # job, once the job is over; without one, once NAME_GRACE has passed.
     if [ -f "$PENDING" ]; then
         while IFS= read -r name; do
             [ -n "$name" ] || continue
+            jq -e --arg n "$name" '[.backups[]?.name] | index($n)' <<< "$backups" >/dev/null && continue
             job=$(jq -r --arg n "$name" '.[$n].job // empty' "$PENDING")
-            if [ -z "$job" ] || { wait_for_job "$job" 0; [ $? -ne 1 ]; }; then
-                jq -e --arg n "$name" '[.backups[]?.name] | index($n)' <<< "$backups" >/dev/null \
-                    || pending_remove "$name"
+            if [ -n "$job" ]; then
+                status=0
+                wait_for_job "$job" 0 || status=$?
+                [ "$status" -ne 1 ] && pending_remove "$name"
+                continue
+            fi
+            at=$(jq -r --arg n "$name" '.[$n].at // 0 | floor' "$PENDING" 2>/dev/null) || at=0
+            if [ $(($(date +%s) - at)) -lt "$NAME_GRACE" ]; then
+                SWEEP_WAITING=true
+            else
+                pending_remove "$name"
             fi
         done < <(jq -r 'keys[]' "$PENDING" 2>/dev/null)
     fi
     return 0
+}
+
+# Sweep until no recorded backup can still appear (for --sweep, which runs
+# in the background), with growing pauses.
+sweep_until_settled() {
+    local delay=5
+    sweep || true
+    while [ "$SWEEP_WAITING" = "true" ]; do
+        sleep "$delay"
+        delay=$((delay * 2 > POLL_MAX ? POLL_MAX : delay * 2))
+        sweep || true
+    done
 }
 
 record_import() {
@@ -295,7 +333,7 @@ import_one() (
             # Still being made: the sweep waits for it, then deletes it.
             info "the temporary backup of ${slug} is still being made; it is deleted as soon as it is finished"
             /usr/local/bin/outpost-import --sweep &
-        elif [ -n "$job" ] || [ "$uncertain" = "true" ]; then
+        elif [ -n "$job" ] || [ "$uncertain" = "true" ] || [ "$signaled" = "true" ]; then
             # Interrupted, or the request's answer was lost: the record stays
             # for the sweep at the next start.
             info "the temporary backup of ${slug}, if it was made, is deleted at the next start"
@@ -352,8 +390,8 @@ import_one() (
         finished=true
     elif [ -n "$job" ]; then
         status=0
-        wait_for_job "$job" "$BACKUP_WAIT" || status=$?
-        [ -n "$JOB_SLUG" ] && backup="$JOB_SLUG" && pending_set "$name" "$job" "$backup"
+        wait_for_job "$job" "$BACKUP_WAIT" "$name" || status=$?
+        [ -n "$JOB_SLUG" ] && backup="$JOB_SLUG"
         if [ "$status" -ne 0 ]; then
             error "the backup of ${slug} did not finish in time; nothing was imported"
             [ "$status" -eq 2 ] && finished=true
@@ -445,8 +483,18 @@ report() {
     fi
     [ "$blocked" -gt 0 ] && warn "${slug}: ${blocked} file(s) could not be placed (a link or folder is in the way)"
     [ "$rejected" -gt 0 ] && warn "${slug}: ignored ${rejected} unsafe archive entr(y/ies) (links, devices or paths leaving the folder)"
-    [ "$withheld" -gt 0 ] && info "${slug}: left out ${withheld} sign-in or configuration file(s)"
+    if [ "$withheld" -gt 0 ]; then
+        info "${slug}: left out ${withheld} file(s) whose names look like sign-ins, keys or settings: $(sanitize "$(jq -r '.withheld_names | join(", ")' <<< "$summary")")"
+    fi
     return 0
+}
+
+# Records whose backups may still appear: hand them to a background sweep,
+# which waits for this run's lock, so this run doesn't wait for them.
+sweep_later() {
+    if [ "$SWEEP_WAITING" = "true" ]; then
+        /usr/local/bin/outpost-import --sweep 9<&- &
+    fi
 }
 
 main() {
@@ -459,7 +507,7 @@ main() {
     # sweep started by an import waits for that import to finish.
     exec 9< "$STATE_DIR"
     if [ "$MODE" = "sweep" ]; then
-        flock -w 600 9 || exit 0
+        flock -w "$BACKUP_WAIT" 9 || exit 0
     elif ! flock -n 9; then
         [ "$MODE" = "startup" ] && exit 0
         error "another import is running"
@@ -468,9 +516,13 @@ main() {
     # Staging directories of an interrupted run.
     rm -rf "${STATE_DIR}"/import-claude_terminal.* "${STATE_DIR}"/import-codex_terminal.* "${STATE_DIR}"/import-error.*
 
-    if [ "$MODE" != "import" ]; then
+    if [ "$MODE" = "sweep" ]; then
+        sweep_until_settled
+        exit 0
+    fi
+    if [ "$MODE" = "startup" ]; then
         sweep || true
-        [ "$MODE" = "sweep" ] && exit 0
+        sweep_later
     fi
 
     for kind in claude codex; do
@@ -503,6 +555,7 @@ main() {
     installed="$API_DATA"
     if [ "$MODE" = "import" ]; then
         sweep || true
+        sweep_later
     fi
 
     for kind in "${todo[@]}"; do
