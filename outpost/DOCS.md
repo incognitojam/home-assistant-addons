@@ -88,7 +88,7 @@ Agents here work on your **live** Home Assistant configuration as root. What the
 T3 Code normally starts new threads in **Full access**, where agents act without asking. On its first start, this add-on changes that default to **Auto** if you haven't chosen one. In Auto, each provider uses its own automatic-approval mode, so what runs without asking differs by provider. You can pick another mode for any thread, or change the default in T3 Code's settings. The add-on doesn't change it again.
 
 - **Claude Code** works in every mode, including with a long-lived token in Auto (confirmed on a Raspberry Pi 5). For **Full access**, the add-on sets `IS_SANDBOX=1`, without which Claude Code refuses that mode as root. That marker tells Claude Code it is in a sandbox; here the boundary is the add-on's container, which can still change your configuration and talk to the Supervisor.
-- **Codex** in Auto runs commands in its own sandbox, which needs Linux namespaces. Container security can block them, and this hasn't been tested on Home Assistant. If Codex's commands fail in Auto, use **Full access** for that thread, or a mode where Codex asks first.
+- **Codex** works, but its filesystem sandbox never engages on Home Assistant. Codex normally runs each command inside a sandbox built with bubblewrap. Here that sandbox can't start: the add-on container's AppArmor profile denies the mounts bubblewrap needs, and each attempt fails with `bwrap: Failed to make / slave: Permission denied`. Codex then asks to run the command outside the sandbox. In **Auto**, Codex's automatic reviewer approves that, so commands run without filesystem confinement and the reviewer's decision is the only check. On a Raspberry Pi 5, a Codex thread in Auto ran `id`, `pwd` and `ha core info` this way. The Codex terminal add-on behaves the same. **Full access** doesn't use the sandbox at all. In the modes below Auto, approval-required and auto-accept-edits, the approval presumably comes to you, but that hasn't been observed yet.
 
 The add-on gives both agents guidance about working safely on Home Assistant (checking the configuration, preferring reloads, not touching `.storage`). It installs that guidance in their global instruction locations in the add-on's data, never in `/config`. Your own `/config/CLAUDE.md` and `/config/AGENTS.md` are left alone and load as project instructions.
 
@@ -140,6 +140,7 @@ New add-on versions bring new T3 Code versions after they have been tested. Runn
 - T3 Code's headless browser (agent browser tabs and HTML renders) isn't set up. It needs extra system libraries and refuses to run as root with its sandbox on.
 - T3 Code logs `Agent scopes are off: XDG_RUNTIME_DIR is not set`. There is no systemd in the container, so T3 Code can't put each agent in its own systemd scope for resource tracking.
 - Moving a thread to another machine needs a Git repository with at least one commit. `/config` usually isn't one.
+- Codex's sandbox can't start in the add-on (see [Access mode](#access-mode)). A custom AppArmor profile that allows the mounts bubblewrap needs may let it work in a later version. That would widen what the add-on is allowed to do, and it can only be tested on a real Home Assistant install.
 
 ## Troubleshooting
 
