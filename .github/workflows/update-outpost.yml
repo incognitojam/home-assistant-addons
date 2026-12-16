@@ -40,7 +40,7 @@ jobs:
           client-id: ${{ secrets.CODEX_UPDATE_APP_CLIENT_ID }}
           private-key: ${{ secrets.CODEX_UPDATE_APP_PRIVATE_KEY }}
           # Only what this workflow uses: push the branch, open the pull
-          # request, read releases. No Actions access (no reruns, no merges).
+          # request. No Actions access (no reruns, no merges).
           permission-contents: write
           permission-pull-requests: write
 
@@ -53,7 +53,9 @@ jobs:
         id: update
         env:
           T3_RELEASE_OVERRIDE: ${{ inputs.t3_release }}
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          # The lookup of T3 Code's latest release goes to another
+          # repository, so it gets the read-only GITHUB_TOKEN, not the App's.
+          UPSTREAM_TOKEN: ${{ github.token }}
         run: .github/scripts/update-outpost.sh
 
       # main already pins this release or a newer one (for example after a
