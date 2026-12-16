@@ -1,0 +1,38 @@
+name: Version bump
+
+# A pull request that changes what an add-on ships must release it, so Home
+# Assistant offers the update, or carry the `no-release` label. This is its own
+# workflow so that adding or removing a label doesn't restart Build.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  version:
+    name: Version bump
+    runs-on: ubuntu-slim
+    timeout-minutes: 2
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # The test merge commit and its first parent, main's current tip.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Test the check
+        run: .github/scripts/test-version-bump-check.sh
+
+      # Only whether the label is present reaches the script, as true or false.
+      - name: Require a release for shipped changes
+        env:
+          NO_RELEASE: ${{ contains(github.event.pull_request.labels.*.name, 'no-release') }}
+        run: .github/scripts/version-bump-check.sh HEAD^1 HEAD
