@@ -1,0 +1,164 @@
+# Outpost for T3 Code
+
+> **Unofficial.** Outpost is not affiliated with, endorsed by or maintained by T3 Tools, Inc., which owns the T3 Code and T3 Connect names. It runs the official T3 Code release, unmodified, downloaded from [T3 Code's GitHub releases](https://github.com/pingdotgg/t3code/releases) and checked against their published checksums.
+
+Outpost is a Home Assistant add-on that runs a [T3 Code](https://github.com/pingdotgg/t3code) server on your Home Assistant machine. From the T3 Code app on your computer or phone, you can then run Claude Code or Codex agents that work directly on your Home Assistant configuration in `/config`, check it, and reload or restart Home Assistant.
+
+## Before you start
+
+- A Home Assistant installation with the Supervisor (Home Assistant OS or Supervised) on a 64-bit `aarch64` or `amd64` machine.
+- The T3 Code app on another device (desktop, mobile, or the web app at `app.t3.codes`) to use it from.
+- A Claude subscription or Anthropic account for Claude Code, and/or a ChatGPT account or OpenAI API key for Codex.
+- Memory: the T3 Code server uses about 320 MB while idle. Each running agent adds its own. A Raspberry Pi 5 with 4 GB of memory has run it with both Claude Code and Codex installed. On a 2 GB machine, run one agent at a time and watch the memory figure on the add-on's **Info** tab.
+- Disk: the image is about 310 MB to download and about 870 MB once installed (amd64). The Claude Code and Codex installations add a few hundred MB more under the add-on's data.
+
+## Install
+
+1. Add this repository to Home Assistant: **Settings → Apps → App Store → ⋮ → Repositories**, and add `https://github.com/incognitojam/home-assistant-addons`.
+2. Find **Outpost for T3 Code** in the store and install it.
+3. Choose how you will reach it (next section), fill in the **Configuration** tab, and start the add-on. **Environment name** is what your T3 Code apps call this machine; it defaults to "Home Assistant" (see [Names](#names)).
+4. Open the **Log** tab. Every start ends with lines that say how to connect.
+
+## Reaching Outpost
+
+T3 Code doesn't work as a sidebar panel in Home Assistant, because its web app can't run under Home Assistant's ingress path. You connect to it from a T3 Code app on another device in one of two ways.
+
+### T3 Connect (recommended)
+
+T3 Connect links the add-on to your free T3 account through T3's relay. The add-on makes an outbound connection, so nothing is exposed on your network. Every device signed in to the account can then reach it, including the web app.
+
+1. In **Configuration**, set **T3 Connect account email** to the verified email address of your T3 account and save. Check it carefully: whoever owns that address can approve the request and then control the add-on.
+2. Start (or restart) the add-on. The log shows a line like `T3 Connect: … approve only if it shows code ABCD-1234`.
+3. On a device signed in to that account, open the account menu, then **T3 Connect**, check that the code matches, and approve. You have 7 days. The approval screen names the machine after the add-on's container hostname (something like `1a2b3c4d-outpost`, also printed in the log), not the environment name, because T3 Code takes that name from the operating system.
+4. The add-on links itself and appears in your T3 Code apps under its environment name. From then on the log shows `T3 Connect: linked`.
+
+The add-on never receives your T3 account's sign-in. It uses one of your account's T3 Connect host machines: free accounts can link three, and paid T3 Chat plans more. To make new devices need your approval, turn on **Require approval for new devices** in **Settings → Sharing & access** for this environment in a T3 Code app.
+
+The email is only needed to make the request. After the link is made you can leave the field empty, and the log says the link is still active. Changing it doesn't move a linked add-on to another account: the log says so, and to move it you deregister it (account menu → **T3 Connect → Deregister**), then restart the add-on with the new address. Changing or clearing the email while a request is still waiting withdraws that request. If the add-on can't read T3 Connect's state at start, it leaves everything as it is and says so in the log.
+
+### LAN access
+
+Turn on **LAN access** to let devices on your network connect directly on port 3773 of your Home Assistant machine. That option is the only switch. The port is published by default, but with LAN access off, T3 Code listens only inside the add-on and nothing answers on the port.
+
+LAN access is plain HTTP with a pairing code as the only lock. Anyone on your network who reads a valid code can run agents with write access to your configuration and the Supervisor, and anyone who can watch your network traffic can read it. Use it only on a network you trust.
+
+- **Pairing an app:** use the pairing code or link from the log in the T3 Code desktop or mobile app. The hosted web app (`app.t3.codes`) needs HTTPS, so it can't use this route.
+- **Linked environments** (agents on another T3 Code machine working here) refuse plain HTTP to LAN addresses. T3 Code allows plain HTTP only to loopback addresses and Tailscale `*.ts.net` names. Use T3 Connect for these.
+- If port 3773 is already in use on your machine, choose another host port in the add-on's **Network** card.
+
+## Pairing codes
+
+When T3 Connect or LAN access is set up, each start logs one pairing code:
+
+```
+Pairing code (single use, expires 2026-01-01T12:10:00.000Z): XXXXXXXXXXXX
+```
+
+It works once and expires 10 minutes after the add-on starts; restart the add-on for a new one. With LAN access on, the log also gives a ready-made link, such as `http://192.0.2.10:3773/pair#token=…`, built from your machine's address and the published port. If it can't read one of them, it says which. Treat codes like passwords: anyone who can read the add-on's log (Home Assistant administrators) can use an unexpired one.
+
+Devices that reach the add-on through T3 Connect need no pairing code. You need one for LAN pairing, or to link the add-on to another T3 Code machine.
+
+T3 Code's own startup message about a `127.0.0.1` pairing URL is replaced in the log, because that address only works inside the add-on.
+
+## Setting up Claude Code and Codex
+
+The add-on doesn't include the agents. Install and sign them in from a connected T3 Code app, in **Settings → Providers** with this add-on's environment selected:
+
+- **Claude Code**: **Set up** installs Claude Code with Anthropic's installer, then starts Claude's sign-in. Open the claude.ai link on your device, sign in, and paste the code it shows back into T3 Code. Or use a [long-lived token](#long-lived-claude-token) instead.
+- **Codex**: **Sign in to Codex** installs the Codex CLI, then shows a device code. Open the link, enter the code and sign in with ChatGPT. The first time, turn on device code sign-in in your ChatGPT security settings. You can pick **API key** instead.
+
+Both install into the add-on's data and update themselves. Other T3 Code providers may work too. The image includes Node.js for those that need it, such as Antigravity, but only Claude Code and Codex have been tried.
+
+To sign a provider out, use **Sign out** on its card in **Settings → Providers**.
+
+## Long-lived Claude token
+
+A normal Claude sign-in also lets Claude use your [claude.ai connectors](https://code.claude.com/docs/en/mcp#use-mcp-servers-from-claude-ai), such as Gmail or Google Drive, and anyone who can use this T3 Code environment can use them through Claude. A token from [`claude setup-token`](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token) uses your subscription without that access. It can't fetch claude.ai connectors, start Remote Control sessions, or use other features that need a claude.ai login, such as `/schedule`. MCP servers you configure in the add-on still work. It needs a Pro, Max, Ultra, Team, or Enterprise plan and lasts one year.
+
+1. Run `claude setup-token` on any computer with Claude Code. Approve access in the browser and copy the token it prints. The token isn't saved anywhere, so copy it now.
+2. Paste it into **Long-lived Claude token** in **Configuration**, or store it in `/config/secrets.yaml` and enter `!secret claude_code_oauth_token` (the name of your secret) instead. Spaces copied with the token, for example where it wrapped in a terminal, are removed. Save and restart. The log shows `Claude authentication: long-lived token from claude_code_oauth_token`.
+3. If Claude was signed in before, use **Sign out** on the Claude Code card. Claude uses the token instead, but the saved sign-in keeps its full access until removed, and the log warns about it at every start. Don't sign in again while the token is set.
+
+When the token expires, create a new one and replace it. To go back to a normal sign-in, clear the field, save, restart, and sign in from **Settings → Providers**.
+
+## Access mode
+
+Agents here work on your **live** Home Assistant configuration as root. What they change in `/config` takes effect when Home Assistant reloads or restarts, and they can use the `ha` CLI with the Supervisor's `manager` role to check the configuration, make backups, and restart Home Assistant or other add-ons.
+
+**By default, T3 Code starts new threads in Full access.** In Full access, agents edit your live Home Assistant configuration and run commands, including `ha` commands that restart Home Assistant or other add-ons, without asking you first. The add-on doesn't change this default; it leaves it to T3 Code.
+
+To have agents ask first, change the default for new threads in a T3 Code app: **Settings → Threads → New threads → Permissions**. A project can override it. To change one thread, use the **Permissions** menu in the composer's model picker (or `mod+shift+a`). The modes are:
+
+- **Supervised:** asks before commands and file changes.
+- **Auto-accept edits:** accepts file edits; commands may still ask.
+- **Auto:** each provider's own automatic review approves routine actions and asks about risky ones, so what runs without asking differs by provider.
+- **Full access:** asks about nothing.
+
+- **Claude Code** works in every mode, including with a long-lived token in Auto (confirmed on a Raspberry Pi 5). For **Full access**, the add-on sets `IS_SANDBOX=1`, without which Claude Code refuses that mode as root. That marker tells Claude Code it is in a sandbox; here the boundary is the add-on's container, which can still change your configuration and talk to the Supervisor.
+- **Codex** works, but its filesystem sandbox never engages on Home Assistant. Codex normally runs each command inside a sandbox built with bubblewrap. Here that sandbox can't start: the add-on container's AppArmor profile denies the mounts bubblewrap needs, and each attempt fails with `bwrap: Failed to make / slave: Permission denied`. Codex then asks to run the command outside the sandbox. In **Auto**, Codex's automatic reviewer approves that, so commands run without filesystem confinement and the reviewer's decision is the only check. On a Raspberry Pi 5, a Codex thread in Auto ran `id`, `pwd` and `ha core info` this way. The Codex terminal add-on behaves the same. **Full access** doesn't use the sandbox at all. In the modes below Auto, approval-required and auto-accept-edits, the approval presumably comes to you, but that hasn't been observed yet.
+
+The add-on gives both agents guidance about working safely on Home Assistant (checking the configuration, preferring reloads, not touching `.storage`). It installs that guidance in their global instruction locations in the add-on's data, never in `/config`. Your own `/config/CLAUDE.md` and `/config/AGENTS.md` are left alone and load as project instructions.
+
+## Git
+
+At every start the add-on makes git usable in `/config`, as Home Assistant's version-control add-ons do. It marks `/config` as a safe directory, so git also works on a repository whose files have another owner. If no git identity is set, it sets one ("Outpost", `outpost@local`). An identity you or an agent set is never overwritten, and it persists in the add-on's data.
+
+Agents are told to check whether `/config` is a repository, to leave it alone if it isn't unless you ask, and, if it is, not to commit, rewrite history, change remotes or clean up unless you ask, since a version-control add-on may own it.
+
+T3 Code itself does write into a `/config` repository. Each turn records a checkpoint, used for diffs and undo, as a commit under `refs/t3/…`, authored by "T3 Code". It also adds some index files inside `.git`. It doesn't touch branches, `HEAD`, the working tree, the index or the stash, so a version-control add-on that commits branches doesn't record them. A tool that copies every ref (`git push --mirror`, for example) would copy them too.
+
+## Names
+
+The **Environment name** option names the add-on's T3 Code environment and its `/config` project, and the project gets a house icon. It defaults to "Home Assistant"; an empty value means the same. The name is shown in your T3 account and on every linked device, so don't put private details such as your address in it. The add-on doesn't read your Home Assistant instance's name or the host's name.
+
+You can rename in either place:
+
+- **In the option:** changing it renames both the environment and the project on the next start, even if you had renamed them in T3 Code.
+- **In a T3 Code app:** a rename there is kept for as long as the option keeps the value the add-on last applied. The same goes for the project's icon.
+
+Names longer than 64 characters, or containing control characters, aren't used: the log says so and the add-on uses "Home Assistant". The log's `Naming: using …` line shows the name applied. If you remove the `/config` project, T3 Code registers it again and the add-on names it again.
+
+## What is stored where
+
+Everything persists in the add-on's private storage, `/data`, and survives restarts and updates:
+
+- `/data/t3`: T3 Code's database (projects, threads), pairings, settings, and its T3 Connect key.
+- `/data/home`: the home directory, with the Claude Code and Codex installations and their sign-ins (`.claude`, `.codex`).
+- `/data/npm`: global npm packages agents install, such as MCP servers. The image includes `npm`, `npx` and `sqlite3`. Commands installed here or in `/data/home/.local/bin` are found after the image's own, so they can't replace `t3`, `ha`, `git`, `node`, `npm` or any other command the image provides.
+- `/data/options.json`: written by the Supervisor at each start, with your options, including the Claude token. The add-on reads its options from this file, and passes the token to T3 Code in its environment, so agents can read it with `env`.
+- `/data/outpost`: the add-on's own small state files. They record the names and icon it last applied (`names.json`), which email a T3 Connect request was made for, as a hash (`connect.json`), and which options had a value at the last start (`options-seen.json`). On installs from a trial build there may also be an unused `runtime-mode-set`.
+- `/data/.config`, `/data/.cache` and `/data/.local`: the XDG directories, beside `/data/home` rather than inside it.
+
+Add-on backups include all of this: your T3 Code history, provider sign-ins, and the Claude token. Protect backups with encryption. A backup restores only into this same add-on.
+
+The add-on is stopped while it is backed up, because T3 Code and Codex keep live databases there that a running copy could catch half-written. Home Assistant starts it again afterwards. While it is stopped, agents stop. A turn that was running during a backup, including the nightly automatic one, isn't lost: when the add-on starts again, T3 Code resumes it by itself and shows that it restarted and resumed the turn. On a Raspberry Pi 5, a Claude Code thread that restarted the add-on from inside was resumed about 12 seconds after shutdown.
+
+The same applies after any restart, including a reboot of the Home Assistant machine: an interrupted turn carries on changing your live configuration with nobody watching. If that matters, stop a thread before restarting, or keep threads in a mode that asks before acting.
+
+Agents work in `/config`, which belongs to Home Assistant's own backups. Anything else in the container, such as packages an agent installs with `apt-get`, is lost on restart.
+
+## Updates
+
+New add-on versions bring new T3 Code versions after they have been tested. Running `t3 update` in the add-on is refused, and T3 Code's in-app server update doesn't apply here. Claude Code and Codex update themselves, or with **Update now** on their cards in **Settings → Providers**.
+
+## Limits
+
+- No sidebar panel (see [Reaching Outpost](#reaching-outpost)).
+- T3 Code's headless browser (agent browser tabs and HTML renders) isn't set up. It needs extra system libraries and refuses to run as root with its sandbox on.
+- T3 Code logs `Agent scopes are off: XDG_RUNTIME_DIR is not set`. There is no systemd in the container, so T3 Code can't put each agent in its own systemd scope for resource tracking.
+- Moving a thread to another machine needs a Git repository with at least one commit. `/config` usually isn't one.
+- Codex's sandbox can't start in the add-on (see [Access mode](#access-mode)). A custom AppArmor profile that allows the mounts bubblewrap needs may let it work in a later version. That would widen what the add-on is allowed to do, and it can only be tested on a real Home Assistant install.
+
+## Troubleshooting
+
+Check the log after each start. The add-on explains each of these:
+
+- `No access route is configured`: set the T3 Connect email or turn on LAN access.
+- `no host port is published for 3773/tcp`: in the **Network** card, show disabled ports and set 3773/tcp, or press **Reset to defaults**.
+- `… was set at the last start and is empty now`: a saved email or token disappeared. Enter it again if you didn't clear it.
+- `A full Claude sign-in is still saved`: sign Claude out from **Settings → Providers** if you use the token.
+- `could not create a request`: the add-on couldn't reach T3's servers; it tries again on the next start.
+- `could not read the local settings` or `could not read the link status`: T3 Connect is left as it was; restart the add-on to try again.
+- `linked, but to the account of an earlier t3_connect_email`: the add-on stays on the first account. Deregister it there, then restart to request the new address.
+
+For problems, use the [repository issue tracker](https://github.com/incognitojam/home-assistant-addons/issues), with logs that don't include codes, tokens or email addresses.

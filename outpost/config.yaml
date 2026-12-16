@@ -1,0 +1,63 @@
+---
+name: "Outpost for T3 Code"
+description: "Runs a T3 Code server so Claude Code and Codex can work on your Home Assistant configuration. Unofficial: not affiliated with, endorsed by or maintained by T3 Tools, Inc."
+version: "0.1.0"
+image: "ghcr.io/incognitojam/{arch}-outpost"
+slug: "outpost"
+init: false
+
+arch:
+  - aarch64
+  - amd64
+
+url: "https://github.com/incognitojam/home-assistant-addons"
+
+# No ingress: T3 Code's web client loads its assets from the site root, which
+# Home Assistant's ingress path prefix breaks. Clients reach the server
+# through T3 Connect (outbound, nothing published) or, with lan_access on,
+# directly over the LAN.
+#
+# The port is published by default so lan_access is the only switch: with it
+# off, T3 Code listens only on the container's loopback interface, so nothing
+# answers on the published port.
+ports:
+  3773/tcp: 3773
+
+# Options are non-optional with empty defaults so the Configuration tab always
+# shows them (Supervisor's `email` type would reject an empty value, hiding the
+# field until set). run.sh checks the email's shape and leaves T3 Connect off
+# if it is malformed. Supervisor accepts an empty password.
+#
+# Schema changes: Supervisor keeps saved option values across rebuilds and
+# updates, but only if they still validate. Never rename an option or narrow
+# its type (for example to `email`, or with a length range) unless every value
+# a user could have saved still passes.
+#
+# environment_name has no length range in the schema for the same reason;
+# run.sh trims it and falls back to "Home Assistant" for unusable values.
+options:
+  environment_name: "Home Assistant"
+  t3_connect_email: ""
+  lan_access: false
+  claude_code_oauth_token: ""
+schema:
+  environment_name: str
+  t3_connect_email: str
+  lan_access: bool
+  claude_code_oauth_token: password
+
+map:
+  - type: homeassistant_config
+    read_only: false
+    path: /config
+
+hassio_api: true
+hassio_role: manager
+homeassistant_api: true
+
+startup: services
+
+# T3 Code's database (and Codex's) are SQLite files written continuously in
+# WAL mode, which a copy taken while running can catch half-written. Stop the
+# add-on for backups instead; Supervisor starts it again afterwards.
+backup: cold

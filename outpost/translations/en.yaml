@@ -1,0 +1,37 @@
+---
+configuration:
+  environment_name:
+    name: Environment name
+    description: >-
+      Name for this machine in your T3 Code apps, also used for its /config
+      project. It is shown in your T3 account and on every linked device, so
+      avoid private details such as an address. Changing it here renames both;
+      a rename made in a T3 Code app is kept until you change this. Empty means
+      Home Assistant.
+  t3_connect_email:
+    name: T3 Connect account email
+    description: >-
+      Verified email address of your T3 account. On start, the add-on asks that
+      account to add this machine to T3 Connect, and logs a code to check before
+      you approve it from a signed-in device. Whoever owns this address can
+      control the add-on, so check it carefully. Only needed to make the
+      request: once linked, the field can be empty. To unlink, deregister the
+      machine in a T3 Code app.
+  lan_access:
+    name: LAN access
+    description: >-
+      Let devices on your network connect directly on port 3773 over plain
+      HTTP, unencrypted, with a pairing code as the only lock. Anyone on your
+      network who reads a valid code can run agents on your configuration.
+      Leave off when using T3 Connect.
+  claude_code_oauth_token:
+    name: Long-lived Claude token
+    description: >-
+      Optional token from claude setup-token. Signs Claude Code in without your
+      full claude.ai login, so it has no access to claude.ai connectors or
+      Remote Control. Leave empty to sign in from T3 Code. Accepts a !secret
+      reference.
+network:
+  3773/tcp: >-
+    T3 Code server, plain HTTP. Answers only when the LAN access option is
+    on; otherwise nothing answers on it.

@@ -30,36 +30,44 @@ jobs:
     outputs:
       validate_claude: ${{ steps.changes.outputs.validate_claude }}
       validate_codex: ${{ steps.changes.outputs.validate_codex }}
+      validate_outpost: ${{ steps.changes.outputs.validate_outpost }}
       claude_targets: ${{ steps.check.outputs.claude_targets || '[]' }}
       codex_targets: ${{ steps.check.outputs.codex_targets || '[]' }}
+      outpost_targets: ${{ steps.check.outputs.outpost_targets || '[]' }}
       keys: ${{ steps.check.outputs.keys || '[]' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # A pull request that only touches one add-on doesn't validate the other.
-      # Everything else validates both, including every run on main.
+      # A pull request whose files are all under one add-on's directory
+      # validates only that add-on. Everything else validates all of them,
+      # including every run on main.
       - name: Find add-ons to validate
         id: changes
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          validate_claude=true
-          validate_codex=true
+          only=""
           if [[ "${GITHUB_EVENT_NAME}" == pull_request ]]; then
-            files="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename')"
+            # A rename's old path counts too, so moving a file between
+            # add-ons validates both.
+            files="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" \
+              --jq '.[] | .filename, (.previous_filename // empty)')"
             echo "${files}"
-            if ! grep -v '^codex-terminal/' <<< "${files}" > /dev/null; then
-              validate_claude=false
-            fi
-            if ! grep -v '^claude-terminal/' <<< "${files}" > /dev/null; then
-              validate_codex=false
-            fi
+            for addon in claude-terminal codex-terminal outpost; do
+              if ! grep -v "^${addon}/" <<< "${files}" > /dev/null; then
+                only="${addon}"
+              fi
+            done
           fi
+          validate() {
+            if [[ -z "${only}" || "${only}" == "$1" ]]; then echo true; else echo false; fi
+          }
           {
-            echo "validate_claude=${validate_claude}"
-            echo "validate_codex=${validate_codex}"
+            echo "validate_claude=$(validate claude-terminal)"
+            echo "validate_codex=$(validate codex-terminal)"
+            echo "validate_outpost=$(validate outpost)"
           } >> "${GITHUB_OUTPUT}"
 
       # Each version is published once: an existing tag is a release and is
@@ -70,7 +78,7 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           targets='[]'
-          for addon in claude-terminal codex-terminal; do
+          for addon in claude-terminal codex-terminal outpost; do
             version="$(awk -F': *' '/^version:/ { gsub(/"/, "", $2); print $2; exit }' "${addon}/config.yaml")"
             for arch in amd64 aarch64; do
               repository="${IMAGE_OWNER}/${arch}-${addon}"
@@ -85,6 +93,7 @@ jobs:
           {
             echo "claude_targets=$(jq -c '[.[] | select(.addon == "claude-terminal")]' <<< "${targets}")"
             echo "codex_targets=$(jq -c '[.[] | select(.addon == "codex-terminal")]' <<< "${targets}")"
+            echo "outpost_targets=$(jq -c '[.[] | select(.addon == "outpost")]' <<< "${targets}")"
             echo "keys=$(jq -c 'map("\(.addon)/\(.arch)")' <<< "${targets}")"
           } >> "${GITHUB_OUTPUT}"
 
@@ -104,6 +113,15 @@ jobs:
     uses: ./.github/workflows/validate-addon.yml
     with:
       addon: codex-terminal
+      keys: ${{ needs.check.outputs.keys || '[]' }}
+
+  outpost:
+    name: Validate outpost
+    needs: check
+    if: needs.check.outputs.validate_outpost == 'true'
+    uses: ./.github/workflows/validate-addon.yml
+    with:
+      addon: outpost
       keys: ${{ needs.check.outputs.keys || '[]' }}
 
   publish_claude:
@@ -138,9 +156,25 @@ jobs:
     with:
       targets: ${{ needs.check.outputs.codex_targets || '[]' }}
 
+  publish_outpost:
+    name: Publish outpost
+    needs: [check, outpost]
+    # A sibling failure is independent; a canceled run or incomplete own checks
+    # must never publish. Check the list before calling a dynamic matrix.
+    if: >-
+      !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+      needs.check.result == 'success' && needs.outpost.result == 'success' &&
+      needs.check.outputs.outpost_targets != '' && needs.check.outputs.outpost_targets != '[]'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-addon.yml
+    with:
+      targets: ${{ needs.check.outputs.outpost_targets || '[]' }}
+
   ci:
     name: CI
-    needs: [check, claude, codex]
+    needs: [check, claude, codex, outpost]
     if: always()
     runs-on: ubuntu-slim
     timeout-minutes: 2
@@ -154,4 +188,5 @@ jobs:
               .[$job].result == "success"
               or (.[$job].result == "skipped" and .check.outputs[$wanted] == "false");
             .check.result == "success" and passed("claude"; "validate_claude") and passed("codex"; "validate_codex")
+              and passed("outpost"; "validate_outpost")
           '

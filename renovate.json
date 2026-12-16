@@ -20,6 +20,12 @@
         "codex-terminal/**"
       ],
       "semanticCommitType": "codex-terminal"
+    },
+    {
+      "matchFileNames": [
+        "outpost/**"
+      ],
+      "semanticCommitType": "outpost"
     }
   ]
 }
