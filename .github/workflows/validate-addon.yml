@@ -140,6 +140,16 @@ jobs:
           IMAGE: local/outpost:${{ matrix.arch }}
         run: outpost/tests/import.sh
 
+      # The Claude history retention option, then the real Claude Code
+      # (latest, from Anthropic's installer, as T3 Code installs it) deleting
+      # or keeping a 60-day-old transcript, run without a network.
+      - name: Test Outpost Claude history retention
+        if: inputs.addon == 'outpost'
+        timeout-minutes: 10
+        env:
+          IMAGE: local/outpost:${{ matrix.arch }}
+        run: outpost/tests/retention.sh
+
       - name: Test Claude native launcher bootstrap
         if: inputs.addon == 'claude-terminal'
         timeout-minutes: 3

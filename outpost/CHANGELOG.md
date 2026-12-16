@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.2
+
+- **Claude's history is kept effectively forever by default.** Claude Code deletes session transcripts older than 30 days when it starts, going by the files' dates. With 0.1.1, that removed imported transcripts older than 30 days the first time Claude ran in Outpost (memory files were not affected). The new **Claude history retention (days)** option, default 999999, sets Claude Code's `cleanupPeriodDays` in its user settings at every start, before anything can start Claude. Your other Claude settings are kept, a `cleanupPeriodDays` you set yourself is left alone, and a settings file that isn't valid JSON isn't touched. The log's `Claude history:` line says which retention is in force and why. See "Claude history retention" in the documentation.
+- **Getting deleted history back:** if the 0.1.1 import lost old transcripts and the terminal add-on is still installed, update, then run `outpost-import --only claude` (for example by asking an agent). It copies back the files that are missing, although the add-on is recorded as already imported. The automatic import doesn't run again by itself.
+- The import summary now counts files by kind (transcripts, memory files, other), lists memory file names in full across several lines, and warns when imported transcripts are older than the retention in force, because Claude Code would delete them.
+- The import says whether the terminal add-on is running (it keeps running) or stopped (it stays stopped), instead of always saying it keeps running. It always says when its temporary backup was deleted, also after a run that imported nothing.
+- `/data/outpost/imports.json` keeps the first import that copied files as well as the latest run, so a later run that finds nothing new no longer hides what was imported.
+- `outpost-import` prints plain lines, without colour codes, when its output isn't a terminal, for example when an agent runs it.
+- Each start logs an `Agents:` line for Claude Code or Codex when it isn't installed yet (until then a thread fails with "process exited with code 127"), saying where to set it up in the T3 Code app.
+- Shorter description for **Import from the terminal add-ons**; the details are in the documentation, which now gives real sizes for the temporary backup (1.3 to 3.2 GB, about 2.5 to 5 minutes on a Raspberry Pi).
+
 ## 0.1.1
 
 - Bring Claude Code's and Codex's history and memory over from this repository's Claude Code and Codex terminal add-ons: turn on **Import from the terminal add-ons**, or run `outpost-import` (`--dry-run` to see what it would copy). It copies Claude's `/config` session transcripts and memory, and Codex's sessions and memories, never sign-ins or settings. Existing files are kept: a clashing file is saved next to them, and only a session that was continued in the old add-on is updated. It reads them through a temporary backup of just that add-on, which briefly holds the old add-on's sign-ins unencrypted and is deleted straight away, or at the next start if the import is interrupted; the old add-on keeps running. See "Coming from the terminal add-ons" in the documentation.

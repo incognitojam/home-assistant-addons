@@ -12,6 +12,8 @@ readonly OUTPOST_STATE_DIR=/data/outpost
 # The image's own command directories; /command holds s6's tools.
 readonly SYSTEM_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/command
 export PATH="$SYSTEM_PATH"
+# shellcheck source=claude-retention.sh
+. /opt/outpost/claude-retention.sh
 
 # Set by request_t3_connect: true when this machine is on T3 Connect or has a
 # request waiting for approval.
@@ -411,6 +413,130 @@ remember_option_set() {
     mv "$tmp" "$OPTIONS_SEEN" || rm -f "$tmp"
 }
 
+# Claude Code deletes session transcripts older than cleanupPeriodDays (30 by
+# default) when it starts, going by the files' modification times, so history
+# imported from the terminal add-ons, which keeps its original times, can
+# vanish the first time Claude runs. Outpost writes the
+# claude_history_retention_days option into Claude's user settings (the file
+# Claude itself and `/config` edit, which every Claude process T3 Code starts
+# reads) before anything can start Claude: before the server, which probes
+# Claude when it starts, and before the import.
+#
+# Only the one key is changed, and only when needed; the file is replaced
+# atomically, and a file that isn't a JSON object is left untouched. The
+# value last written is recorded in /data/outpost/claude-retention.json, so a
+# cleanupPeriodDays the owner set by hand (any other value) is kept, with a
+# log line saying so.
+readonly RETENTION_STATE="${OUTPOST_STATE_DIR}/claude-retention.json"
+readonly DEFAULT_RETENTION_DAYS=999999
+configure_claude_retention() {
+    local desired settings status current recorded write=false
+
+    desired=$(get_addon_option 'claude_history_retention_days' "$DEFAULT_RETENTION_DAYS" "${CLAUDE_HISTORY_RETENTION_DAYS:-}")
+    if ! [[ "$desired" =~ ^[1-9][0-9]{0,5}$ ]]; then
+        bashio::log.error "Claude history: claude_history_retention_days must be a whole number from 1 to 999999; using ${DEFAULT_RETENTION_DAYS}"
+        desired="$DEFAULT_RETENTION_DAYS"
+    fi
+
+    settings=$(claude_user_settings)
+    recorded=$(jq -r '.written // empty' "$RETENTION_STATE" 2>/dev/null) || recorded=""
+    status=$(claude_settings_retention "$settings")
+    case "$status" in
+        absent | unset)
+            write=true
+            ;;
+        value\ *)
+            current="${status#value }"
+            if [ "$current" = "$desired" ]; then
+                # Already in force; count it as the add-on's from now on.
+                [ "$recorded" = "$desired" ] || record_retention "$desired"
+            elif [ -n "$recorded" ] && [ "$current" = "$recorded" ]; then
+                write=true
+            fi
+            ;;
+    esac
+    # A symlink would be replaced by a plain file; leave it to its owner.
+    if [ "$write" = "true" ] && [ -L "$settings" ]; then
+        bashio::log.warning "Claude history: ${settings} is a symbolic link, so the add-on leaves it alone and doesn't apply claude_history_retention_days"
+        write=false
+    fi
+
+    if [ "$write" = "true" ]; then
+        if write_retention "$settings" "$desired"; then
+            record_retention "$desired"
+        else
+            bashio::log.warning "Claude history: could not write cleanupPeriodDays to ${settings}"
+        fi
+    fi
+
+    # One line on what is in force, and why when it isn't the option.
+    claude_retention_in_force
+    if [ -z "$CLAUDE_RETENTION_DAYS" ]; then
+        bashio::log.warning "Claude history: ${CLAUDE_RETENTION_REASON}, so Claude Code skips deleting old transcripts until that is fixed, and the add-on leaves the file untouched; claude_history_retention_days (${desired}) is not applied"
+    elif [ "$CLAUDE_RETENTION_SOURCE" = "$settings" ] && [ "$CLAUDE_RETENTION_DAYS" = "$desired" ]; then
+        bashio::log.info "Claude history: transcripts are kept for $(claude_retention_phrase "$CLAUDE_RETENTION_DAYS"), from claude_history_retention_days"
+    elif [ "$CLAUDE_RETENTION_SOURCE" = "$settings" ]; then
+        bashio::log.warning "Claude history: transcripts are kept for $(claude_retention_phrase "$CLAUDE_RETENTION_DAYS"), from the cleanupPeriodDays set by hand in ${settings}; claude_history_retention_days (${desired}) is not applied. Remove cleanupPeriodDays from that file to use the option"
+    elif [ "$CLAUDE_RETENTION_SOURCE" = "default" ]; then
+        bashio::log.warning "Claude history: transcripts are kept for ${CLAUDE_RETENTION_DAYS} days, Claude Code's default, because the add-on could not apply claude_history_retention_days (${desired})"
+    else
+        bashio::log.warning "Claude history: transcripts are kept for $(claude_retention_phrase "$CLAUDE_RETENTION_DAYS"), from cleanupPeriodDays in ${CLAUDE_RETENTION_SOURCE}, which takes precedence over claude_history_retention_days (${desired})"
+    fi
+}
+
+# Set cleanupPeriodDays ($2) in a settings file ($1) that is missing, empty or
+# a JSON object, keeping its other keys, their order and its permissions.
+# The new file is written beside it and moved over it, so Claude never reads
+# a half-written file.
+write_retention() {
+    local file="$1" days="$2" tmp
+    mkdir -p "${file%/*}" || return 1
+    tmp=$(mktemp "${file}.XXXXXX") || return 1
+    if [ -s "$file" ]; then
+        chmod --reference="$file" "$tmp" 2>/dev/null || true
+        if ! jq --argjson days "$days" '.cleanupPeriodDays = $days' "$file" > "$tmp"; then
+            rm -f "$tmp"
+            return 1
+        fi
+    else
+        chmod 644 "$tmp"
+        jq -n --argjson days "$days" '{cleanupPeriodDays: $days}' > "$tmp"
+    fi
+    mv "$tmp" "$file" || { rm -f "$tmp"; return 1; }
+}
+
+record_retention() {
+    local tmp
+    tmp=$(mktemp "${RETENTION_STATE}.XXXXXX") || return 0
+    if jq -n --argjson days "$1" '{written: $days}' > "$tmp" && mv "$tmp" "$RETENTION_STATE"; then
+        return 0
+    fi
+    rm -f "$tmp"
+}
+
+# A fresh Outpost has no agent: T3 Code installs Claude Code and Codex into
+# ~/.local/bin from its provider settings (Anthropic's and OpenAI's
+# installers), and until then a thread fails with "process exited with code
+# 127". Say so for each agent that can't run. `--version` doesn't start a
+# session, so it runs no cleanup and needs no sign-in.
+check_agents() {
+    local binary name where path
+    for binary in claude codex; do
+        if [ "$binary" = "claude" ]; then
+            name="Claude Code"
+            where="Settings → Providers → Claude Code → Set up, which installs it and starts the sign-in (or set the long-lived token option)"
+        else
+            name="Codex"
+            where="Settings → Providers → Codex → Sign in to Codex, which installs it and starts the sign-in"
+        fi
+        if ! path=$(command -v "$binary"); then
+            bashio::log.info "Agents: ${name} is not installed yet, so a ${name} thread fails (\"process exited with code 127\"). Install it from a connected T3 Code app with this environment selected: ${where}"
+        elif ! timeout 30 "$binary" --version >/dev/null 2>&1; then
+            bashio::log.warning "Agents: ${name} at ${path} does not run (${binary} --version failed). Reinstall it from a connected T3 Code app: ${where}"
+        fi
+    done
+}
+
 # Authenticate Claude with a long-lived token from `claude setup-token`, if
 # set. The token is exported into the environment T3 Code runs in, which the
 # Claude Code processes it starts inherit; it is never logged or passed on a
@@ -740,9 +866,12 @@ start_server() {
 
 main() {
     init_environment
+    # Before anything that can start Claude Code (the server and the import).
+    configure_claude_retention
     configure_git
     configure_oauth_token
     install_agent_context
+    check_agents
     request_t3_connect
     start_import
     start_server

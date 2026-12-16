@@ -67,13 +67,13 @@ The add-on doesn't include the agents. Install and sign them in from a connected
 - **Claude Code**: **Set up** installs Claude Code with Anthropic's installer, then starts Claude's sign-in. Open the claude.ai link on your device, sign in, and paste the code it shows back into T3 Code. Or use a [long-lived token](#long-lived-claude-token) instead.
 - **Codex**: **Sign in to Codex** installs the Codex CLI, then shows a device code. Open the link, enter the code and sign in with ChatGPT. The first time, turn on device code sign-in in your ChatGPT security settings. You can pick **API key** instead.
 
-Both install into the add-on's data and update themselves. Other T3 Code providers may work too. The image includes Node.js for those that need it, such as Antigravity, but only Claude Code and Codex have been tried.
+Both install into the add-on's data (`/data/home/.local/bin`) and update themselves. Until one is installed, a thread that uses it fails with `process exited with code 127`; each start of the add-on logs an `Agents:` line for an agent that isn't installed yet, or that is installed but doesn't run, saying where to set it up. Other T3 Code providers may work too. The image includes Node.js for those that need it, such as Antigravity, but only Claude Code and Codex have been tried.
 
 To sign a provider out, use **Sign out** on its card in **Settings → Providers**.
 
 ## Coming from the terminal add-ons
 
-If you used this repository's **Claude Code** or **Codex for Home Assistant** terminal add-on, Outpost can copy your agents' history and memory over from it. The old add-on is left as it is and keeps running.
+If you used this repository's **Claude Code** or **Codex for Home Assistant** terminal add-on, Outpost can copy your agents' history and memory over from it. The old add-on is left as it is: the Supervisor backs it up without stopping it, so a running add-on keeps running and a stopped one stays stopped.
 
 What is copied:
 
@@ -89,9 +89,9 @@ What isn't copied: sign-ins (sign in again in **Settings → Providers**, or set
 To copy, either:
 
 - turn on **Import from the terminal add-ons** and restart. At that start, the add-on imports from each terminal add-on once, waiting first for Home Assistant to finish starting if it is booting, and records it in `/data/outpost/imports.json`. A terminal add-on that isn't installed then is recorded as absent. Later starts skip both quietly, so if you install a terminal add-on later, or keep using one, run `outpost-import`; or
-- run `outpost-import` in the add-on, for example by asking an agent in a T3 Code thread to run it. It always looks again. `outpost-import --dry-run` reports what it would copy without writing anything, and `--only claude` or `--only codex` limits it to one add-on.
+- run `outpost-import` in the add-on, for example by asking an agent in a T3 Code thread to run it. It always looks again, whatever `imports.json` records. `outpost-import --dry-run` reports what it would copy without writing anything, and `--only claude` or `--only codex` limits it to one add-on.
 
-The log's `Import:` lines report how many files were copied and the names of memory files, never their contents.
+The log's `Import:` lines report how many files were copied, by kind (transcripts, memory files, and other files such as subagent and tool results), and the names of memory files, never their contents. If imported transcripts are older than the [Claude history retention](#claude-history-retention) in force, the summary says how many, because Claude Code deletes them the next time it starts. With the default retention that doesn't happen.
 
 Existing files are kept:
 
@@ -103,11 +103,37 @@ So running the import again copies only what changed in the old add-on since the
 
 Don't run the import while a session that was imported is open in an Outpost thread: the import could replace its transcript while the agent is still writing to it.
 
-How it works: Outpost asks the Supervisor for a partial backup of just that add-on, unencrypted and in Home Assistant's local backup storage. It reads only the files above from the backup's download, without storing the backup, and deletes the backup as soon as it is done, also when something fails. Only add-ons installed from this same repository are read.
+### Getting back history that Claude deleted after an import
 
-While it exists, usually for seconds to a few minutes, that backup contains the old add-on's whole data, **including its sign-ins, unencrypted**. It shows in **Settings → System → Backups** with a name starting `outpost-import-tmp-`, and an add-on that copies new backups elsewhere (for example to cloud storage) could copy it off the machine in that time. If that matters to you, pause such an add-on during the import, and remove any copy it made. If the add-on is stopped or restarted during an import, the backup is deleted when it starts again, once the Supervisor has finished making it. Every start of the add-on looks for such leftovers, whether or not the option is on. If the Supervisor itself restarts, or the power fails, while the backup is being made, it can leave a partial file in Home Assistant's backup folder that no backup list shows and Outpost can't delete; it would have to be removed from the host.
+With Outpost 0.1.1, Claude Code's default 30-day transcript cleanup deleted imported session transcripts older than 30 days the first time Claude ran in Outpost (imported files keep their original dates). Memory files were not affected. From 0.1.2 the add-on keeps Claude's history effectively forever by default, so you can copy them back while the old terminal add-on is still installed:
 
-The backup holds the old add-on's whole data, including its Claude Code or Codex installation, so it needs some free disk space for a short time. The Supervisor refuses to make backups with less than 2 GB free, and then raises a repair about disk space. Outpost also stops if less than 256 MB would remain free in its own data.
+1. Update Outpost to 0.1.2 or later and check that the log says `Claude history: transcripts are kept for 999999 days`.
+2. Run `outpost-import --only claude`, for example by asking an agent in a T3 Code thread to run it. A manual run always looks again, even though `/data/outpost/imports.json` records the add-on as done, and it copies back only the files that are missing. Files that are still here and unchanged are skipped.
+
+Turning the option off and on doesn't run the import again; only a manual run does.
+
+### How it works
+
+Outpost asks the Supervisor for a partial backup of just that add-on, unencrypted and in Home Assistant's local backup storage. It reads only the files above from the backup's download, without storing the backup, and deletes the backup as soon as it is done, also when something fails. Only add-ons installed from this same repository are read.
+
+While it exists, that backup contains the old add-on's whole data, **including its sign-ins, unencrypted**. It shows in **Settings → System → Backups** with a name starting `outpost-import-tmp-`, and an add-on that copies new backups elsewhere (for example to cloud storage) could copy it off the machine in that time. If that matters to you, pause such an add-on during the import, and remove any copy it made. If the add-on is stopped or restarted during an import, the backup is deleted when it starts again, once the Supervisor has finished making it. Every start of the add-on looks for such leftovers, whether or not the option is on. If the Supervisor itself restarts, or the power fails, while the backup is being made, it can leave a partial file in Home Assistant's backup folder that no backup list shows and Outpost can't delete; it would have to be removed from the host.
+
+The backup holds the old add-on's whole data, including its Claude Code or Codex installation and npm packages. On real installs it was 1.3 to 3.2 GB and took about 2.5 to 5 minutes to make on a Raspberry Pi, plus the time to read it, so it needs that much free disk space for a few minutes. The Supervisor refuses to make backups with less than 2 GB free, and then raises a repair about disk space. Outpost also stops if less than 256 MB would remain free in its own data.
+
+## Claude history retention
+
+Claude Code deletes its own session transcripts (with their subagent transcripts and tool results) once they are older than its `cleanupPeriodDays` setting, 30 days unless set. It checks when it starts, at most about once a day, and goes by each file's modification time. Its memory files aren't affected. Without a setting, a month-old conversation would be gone from Claude's `/resume` list, and agents could no longer read it.
+
+The **Claude history retention (days)** option sets that number. Its default, 999999, keeps history effectively forever. At every start, before T3 Code or the import can start Claude, the add-on writes it as `cleanupPeriodDays` into Claude's user settings, `/data/home/.claude/settings.json`, which every Claude Code process here reads. The log's `Claude history:` line says which retention is in force and where it comes from.
+
+- The add-on changes only that one key, only when needed, and keeps your other Claude settings. It replaces the file in one step, so Claude never reads a half-written file.
+- It remembers the value it wrote (in `/data/outpost/claude-retention.json`). A different `cleanupPeriodDays` that you put in that file yourself is kept: the log names it and says the option isn't applied. Remove it from the file to use the option again.
+- A settings file that isn't valid JSON is left untouched, and the log says so. Claude Code also skips its cleanup while one of its settings files can't be read, or holds a `cleanupPeriodDays` it rejects, such as `0`.
+- A `cleanupPeriodDays` in `/config/.claude/settings.json` or `/config/.claude/settings.local.json` takes precedence over the user settings, for Claude in `/config`. The log says when one does.
+- Lowering the option makes Claude delete older transcripts within about a day. Deleted transcripts can't be recovered from Outpost, only from a backup, or from the terminal add-on while it is installed (see above).
+- If you set a **CLAUDE_CONFIG_DIR path** for Claude in T3 Code's provider settings, Claude reads its settings from there, and this option doesn't reach it.
+
+The range is 1 to 999999 days. Claude Code rejects `0`; some older versions took it to mean "don't save transcripts at all".
 
 ## Long-lived Claude token
 
@@ -164,7 +190,7 @@ Everything persists in the add-on's private storage, `/data`, and survives resta
 - `/data/home`: the home directory, with the Claude Code and Codex installations and their sign-ins (`.claude`, `.codex`).
 - `/data/npm`: global npm packages agents install, such as MCP servers. The image includes `npm`, `npx` and `sqlite3`. Commands installed here or in `/data/home/.local/bin` are found after the image's own, so they can't replace `t3`, `ha`, `git`, `node`, `npm` or any other command the image provides.
 - `/data/options.json`: written by the Supervisor at each start, with your options, including the Claude token. The add-on reads its options from this file, and passes the token to T3 Code in its environment, so agents can read it with `env`.
-- `/data/outpost`: the add-on's own small state files. They record the names and icon it last applied (`names.json`), which email a T3 Connect request was made for, as a hash (`connect.json`), and which options had a value at the last start (`options-seen.json`), and which terminal add-ons were imported from (`imports.json`). On installs from a trial build there may also be an unused `runtime-mode-set`.
+- `/data/outpost`: the add-on's own small state files. They record the names and icon it last applied (`names.json`), which email a T3 Connect request was made for, as a hash (`connect.json`), which options had a value at the last start (`options-seen.json`), the Claude history retention it last wrote (`claude-retention.json`), and which terminal add-ons were imported from (`imports.json`, with the first run that copied files and the latest run for each). On installs from a trial build there may also be an unused `runtime-mode-set`.
 - `/data/.config`, `/data/.cache` and `/data/.local`: the XDG directories, beside `/data/home` rather than inside it.
 
 Add-on backups include all of this: your T3 Code history, provider sign-ins, and the Claude token. Protect backups with encryption. A backup restores only into this same add-on.
@@ -201,5 +227,8 @@ Check the log after each start. The add-on explains each of these:
 - `Import: the Supervisor did not create the backup` or `could not make the backup`: the reason follows, for example another backup running or too little disk space. With the option on, the import tries again at the next start; or run `outpost-import`.
 - `Import: deleted temporary backup … left by an interrupted import`: an import was stopped part way; its backup has now been deleted.
 - `Import: … not installed from this repository`: there is nothing to import from that add-on.
+- `Import: … older than the …-day history retention in force`: Claude Code will delete those imported transcripts. Raise **Claude history retention (days)**, or remove the `cleanupPeriodDays` the line names, restart, and run `outpost-import --only claude` again.
+- `Claude history: … set by hand`, `… takes precedence` or `… can't be read as JSON`: the option isn't what Claude Code uses; the line says which file to change.
+- `Agents: Claude Code is not installed yet` (or Codex): install it from **Settings → Providers** in a T3 Code app. Threads that use it fail with `process exited with code 127` until then.
 
 For problems, use the [repository issue tracker](https://github.com/incognitojam/home-assistant-addons/issues), with logs that don't include codes, tokens or email addresses.
