@@ -26,6 +26,18 @@
         "outpost/**"
       ],
       "semanticCommitType": "outpost"
+    },
+    {
+      "description": "Renovate can't bump an add-on's version, so its updates to what an add-on ships wait for the next release instead of failing the Version bump check",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "matchFileNames": [
+        "*/Dockerfile"
+      ],
+      "addLabels": [
+        "no-release"
+      ]
     }
   ]
 }

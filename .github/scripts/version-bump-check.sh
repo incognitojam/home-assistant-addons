@@ -1,15 +1,11 @@
 #!/usr/bin/env bash
 # Fails if a pull request changes what an add-on ships without releasing it.
-# Usage: version-bump-check.sh <base> [<head>]
+# Usage: version-bump-check.sh <base> [<head>]. NO_RELEASE=true skips it.
 #
-# An add-on is any top-level directory with a config.yaml, as Supervisor sees
-# them. For each one whose shipped files differ between <base> and <head>,
-# <head> must have a valid `version` higher than <base>'s, a CHANGELOG.md whose
-# newest `## ` section is that version, and a Dockerfile `ARG BUILD_VERSION=`
-# equal to it if it has one (codex-terminal does). Not shipped: tests/ and the
-# README.md, DOCS.md, CHANGELOG.md, icon.png and logo.png that Supervisor reads
-# from the repository. With NO_RELEASE=true (the pull request's `no-release`
-# label), the check is skipped.
+# Add-ons are top-level directories with a config.yaml. Each one whose shipped
+# files changed (anything but tests/ and the docs and images below) needs a
+# higher version, that version as CHANGELOG.md's newest section with the old
+# one kept, and that version as its only ARG BUILD_VERSION if it has or had one.
 set -euo pipefail
 
 base="$1"
@@ -23,11 +19,19 @@ fi
 git rev-parse --verify -q "${base}^{commit}" > /dev/null
 git rev-parse --verify -q "${head}^{commit}" > /dev/null
 
-semver='^[0-9]+\.[0-9]+\.[0-9]+$'
+changed="$(mktemp)"
+trap 'rm -f "${changed}"' EXIT
+git -c core.quotePath=false diff -z --no-renames --name-only "${base}" "${head}" > "${changed}"
+
+# Prints the lines of an add-on file at a commit, without CRs; nothing if absent.
+lines() {
+    git show "$1:$2" 2> /dev/null | tr -d '\r' || true
+}
 
 read_version() {
-    git show "$1:$2/config.yaml" 2> /dev/null \
-        | awk -F': *' '/^version:/ && !n++ { gsub(/["'\'' ]/, "", $2); print $2 }' || true
+    lines "$1" "$2/config.yaml" | awk '/^version:/ && !n++ {
+        sub(/^version:[ \t]*/, ""); sub(/[ \t]+#.*$/, ""); gsub(/["'\'' \t]/, ""); print
+    }'
 }
 
 version_gt() {
@@ -44,19 +48,22 @@ fail() {
     failed=$((failed + 1))
 }
 
-mapfile -t addons < <(git ls-tree --name-only "${head}" | while read -r dir; do
-    if git cat-file -e "${head}:${dir}/config.yaml" 2> /dev/null; then echo "${dir}"; fi
-done)
+semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+exempt='^(tests/.*|README\.md|DOCS\.md|CHANGELOG\.md|icon\.png|logo\.png|screenshot\.png)$'
 
-for addon in "${addons[@]}"; do
-    shipped="$(git diff --no-renames --name-only "${base}" "${head}" -- "${addon}" \
-        | grep -Ev "^${addon}/(tests/.*|README\.md|DOCS\.md|CHANGELOG\.md|icon\.png|logo\.png)$" || true)"
+for addon in $(git ls-tree --name-only "${head}"); do
+    git cat-file -e "${head}:${addon}/config.yaml" 2> /dev/null || continue
+    shipped=""
+    while IFS= read -r -d '' file; do
+        if [[ "${file}" == "${addon}/"* && ! "${file#"${addon}"/}" =~ ${exempt} ]]; then
+            shipped+="  ${file}"$'\n'
+        fi
+    done < "${changed}"
     if [[ -z "${shipped}" ]]; then
         echo "${addon}: no shipped files changed."
         continue
     fi
-    echo "${addon}: shipped files changed:"
-    echo "${shipped}"
+    printf '%s: shipped files changed:\n%s' "${addon}" "${shipped}"
     before="${failed}"
 
     new="$(read_version "${head}" "${addon}")"
@@ -69,13 +76,17 @@ for addon in "${addons[@]}"; do
     if [[ -n "${old}" ]] && ! version_gt "${new}" "${old}"; then
         fail "${addon}" "bump version in config.yaml above ${old} to release these changes (or add the no-release label)."
     fi
-    top="$(git show "${head}:${addon}/CHANGELOG.md" 2> /dev/null | awk '/^## / { print; exit }' || true)"
-    if [[ "${top}" != "## ${new}" ]]; then
-        fail "${addon}" "CHANGELOG.md's newest section must be '## ${new}', found '${top:-none}'."
+    headings="$(lines "${head}" "${addon}/CHANGELOG.md" | awk '/^## / { print }')"
+    if [[ "${headings%%$'\n'*}" != "## ${new}" ]]; then
+        fail "${addon}" "CHANGELOG.md's newest section must be '## ${new}', found '${headings%%$'\n'*}'."
     fi
-    build="$(git show "${head}:${addon}/Dockerfile" 2> /dev/null | awk -F= '/^ARG BUILD_VERSION=/ { print $2; exit }' || true)"
-    if [[ -n "${build}" && "${build}" != "${new}" ]]; then
-        fail "${addon}" "Dockerfile's BUILD_VERSION ${build} doesn't match version ${new}."
+    if [[ -n "${old}" && $'\n'"${headings}"$'\n' != *$'\n'"## ${old}"$'\n'* ]]; then
+        fail "${addon}" "CHANGELOG.md no longer has the '## ${old}' section."
+    fi
+    builds="$(lines "${head}" "${addon}/Dockerfile" | awk -F= '/^ARG BUILD_VERSION=/ { print $2 }')"
+    had_build="$(lines "${base}" "${addon}/Dockerfile" | awk '/^ARG BUILD_VERSION=/ { print "yes" }')"
+    if [[ -n "${builds}${had_build}" && "${builds}" != "${new}" ]]; then
+        fail "${addon}" "Dockerfile needs exactly one 'ARG BUILD_VERSION=${new}', found: ${builds:-none}."
     fi
     if [[ "${failed}" == "${before}" ]]; then echo "${addon}: releases ${old:-nothing} -> ${new}."; fi
 done
