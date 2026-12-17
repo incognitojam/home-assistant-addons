@@ -191,7 +191,10 @@ in_volumes ": > ${settings} && chmod 600 ${settings}"
 apply
 [[ "$(settings_json | jq -c .)" == '{"cleanupPeriodDays":999999}' ]] || fail "an empty settings file was not written"
 [[ "$(in_volumes "stat -c %a ${settings}")" == "600" ]] || fail "an empty settings file lost its permissions"
-pass "a whitespace-only or empty settings file gets the option, with its permissions kept"
+in_volumes "printf '\\357\\273\\277\\302\\240\\n' > ${settings}"
+apply
+[[ "$(settings_json | jq -c .)" == '{"cleanupPeriodDays":999999}' ]] || fail "a settings file of a byte-order mark and a non-breaking space was not written"
+pass "a whitespace-only, BOM-only or empty settings file gets the option, with its permissions kept"
 
 # 5. A project setting in /config takes precedence, and the log says so; a
 # broken project file is named as the one in the way.

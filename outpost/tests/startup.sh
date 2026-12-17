@@ -99,14 +99,15 @@ names() {
     '
 }
 
-# HTTP status of the web client at the container's own address, from a
-# sibling container: 000 when nothing answers.
+# HTTP status of the web client (or, with a second argument, of the health
+# check on that port) at the container's own address, from a sibling
+# container: 000 when nothing answers.
 sibling_probe() {
     local ip
     ip="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$1")"
     [[ -n "${ip}" ]] || fail "could not read the address of $1"
     docker run --rm --entrypoint curl "${IMAGE}" \
-        -s --max-time 5 -o /dev/null -w '%{http_code}' "http://${ip}:3773/" 2>/dev/null || true
+        -s --max-time 10 -o /dev/null -w '%{http_code}' "http://${ip}:${2:-3773}/" 2>/dev/null || true
 }
 
 docker volume create "${volume}" >/dev/null
@@ -130,6 +131,10 @@ fi
 code="$(sibling_probe "${run_id}-a")"
 [[ "${code}" == "000" ]] || fail "with LAN access off, the container address answered ${code}"
 pass "with LAN access off, nothing answers from outside the container"
+
+code="$(sibling_probe "${run_id}-a" 3774)"
+[[ "${code}" == "200" ]] || fail "with LAN access off, the watchdog health check answered ${code}"
+pass "with LAN access off, the watchdog health check reports healthy"
 
 docker exec "${run_id}-a" bash -c '
     pid=$(pgrep -f "/opt/t3/t3 --mode web" | head -n 1)
@@ -304,6 +309,24 @@ code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:
 code="$(sibling_probe "${run_id}-c")"
 [[ "${code}" == "200" ]] || fail "with LAN access on, the container address answered ${code}, expected 200"
 pass "with LAN access on, the server answers and rejects unauthenticated API requests"
+
+# The health check: healthy with LAN access on, unhealthy while the server is
+# stopped (the container keeps running), healthy again once it continues.
+code="$(sibling_probe "${run_id}-c" 3774)"
+[[ "${code}" == "200" ]] || fail "with LAN access on, the watchdog health check answered ${code}"
+docker exec "${run_id}-c" pkill -STOP -f '^/opt/t3/t3 --mode web'
+code="$(sibling_probe "${run_id}-c" 3774)"
+docker exec "${run_id}-c" pkill -CONT -f '^/opt/t3/t3 --mode web'
+[[ "${code}" == "503" ]] || fail "with the server stopped, the watchdog health check answered ${code}, expected 503"
+code="$(sibling_probe "${run_id}-c" 3774)"
+[[ "${code}" == "200" ]] || fail "after the server continued, the watchdog health check answered ${code}"
+pass "the watchdog health check follows the server"
+
+# T3 Code holds a sleep lock with systemd-inhibit while agents work; the
+# stand-in runs its command, which prints one line once the lock is held.
+got="$(docker exec "${run_id}-c" systemd-inhibit --what=sleep "--who=T3 Code" --mode=block sh -c 'echo held-$0' 1)"
+[[ "${got}" == "held-1" ]] || fail "the systemd-inhibit stand-in printed '${got}'"
+pass "the systemd-inhibit stand-in runs T3 Code's command"
 
 wait_for_log "${run_id}-c" 'Pairing code \(single use' 60
 pass "with LAN access on, a pairing code is logged"
