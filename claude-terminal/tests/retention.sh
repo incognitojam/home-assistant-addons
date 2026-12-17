@@ -37,6 +37,7 @@ cleanup() {
     for v in "${volumes[@]}"; do
         docker volume rm -f "${v}" >/dev/null 2>&1 || true
     done
+    [[ -n "${stub_dir:-}" ]] && rm -rf "${stub_dir}"
     exit "${status}"
 }
 trap cleanup EXIT
@@ -97,7 +98,8 @@ run_fns() {
         fi
         sed "\$d" /run.sh > /tmp/run-part.sh
         printf "init_environment\n%s\n" "$FNS" >> /tmp/run-part.sh
-        exec bashio /tmp/run-part.sh' 2>&1 | sed -E 's/\x1b\[[0-9;]*m//g')"
+        exec bashio /tmp/run-part.sh' 2>&1 | sed -E 's/\x1b\[[0-9;]*m//g')" \
+        || fail "the add-on's start-up functions failed: ${out}"
     PRE=":"
     SUPERVISOR=""
 }
@@ -129,7 +131,7 @@ checksum() {
 # 1. No settings file: it is created with the default, and recorded, before
 # the add-on first runs Claude (its launcher check).
 apply
-out_has "Claude history: transcripts are kept for 999999 days (effectively forever), from claude_history_retention_days"
+out_has "Claude history: transcripts are kept for at least 999999 days (effectively forever), from claude_history_retention_days"
 one_line
 retention_at="$(grep -n 'Claude history:' <<< "${out}" | head -n 1 | cut -d: -f1)"
 launcher_at="$(grep -n 'native Claude launcher' <<< "${out}" | head -n 1 | cut -d: -f1)"
@@ -142,13 +144,13 @@ pass "without a settings file, the default 999999 is written and recorded before
 # The option as the Supervisor delivers it, through bashio::config.
 SUPERVISOR='{"claude_history_retention_days": 77, "permission_mode": "plan"}'
 apply_both
-out_has "Claude history: transcripts are kept for 77 days, from claude_history_retention_days"
+out_has "Claude history: transcripts are kept for at least 77 days, from claude_history_retention_days"
 out_has "Setting default permission mode: plan"
 [[ "$(settings_json | jq -c .)" == '{"cleanupPeriodDays":77,"permissions":{"defaultMode":"plan"}}' ]] \
     || fail "the options from the Supervisor were not applied: $(settings_json)"
 # Supervisor unreachable: the default replaces the add-on's earlier value.
 apply
-out_has "Claude history: transcripts are kept for 999999 days (effectively forever), from claude_history_retention_days"
+out_has "Claude history: transcripts are kept for at least 999999 days (effectively forever), from claude_history_retention_days"
 [[ "$(settings_json | jq .cleanupPeriodDays)" == "999999" ]] || fail "the default did not replace the add-on's earlier value"
 # A value outside the range is never written.
 SUPERVISOR='{"claude_history_retention_days": 0}'
@@ -166,7 +168,7 @@ pass "the option is read through bashio::config from the Supervisor, a changed v
 # option's new value replaces the add-on's old one.
 in_volumes "printf '%s\n' '{' '  \"permissions\": {\"defaultMode\": \"auto\", \"allow\": [\"Bash(ha core check)\"]},' '  \"cleanupPeriodDays\": 999999,' '  \"env\": {\"A\": \"1\"},' '  \"model\": \"opus\"' '}' > ${settings} && chmod 640 ${settings}"
 apply_both --env CLAUDE_HISTORY_RETENTION_DAYS=45 --env PERMISSION_MODE=auto
-out_has "Claude history: transcripts are kept for 45 days, from claude_history_retention_days"
+out_has "Claude history: transcripts are kept for at least 45 days, from claude_history_retention_days"
 [[ "$(settings_json | jq -c .)" == '{"permissions":{"defaultMode":"auto","allow":["Bash(ha core check)"]},"cleanupPeriodDays":45,"env":{"A":"1"},"model":"opus"}' ]] \
     || fail "other settings were not kept as they were: $(settings_json)"
 [[ "$(in_volumes "stat -c %a ${settings}")" == "640" ]] || fail "the settings file lost its permissions"
@@ -185,7 +187,7 @@ pass "both writers change only their own key, keep other settings and permission
 in_volumes "jq '.cleanupPeriodDays = 120' ${settings} > /tmp/s && cat /tmp/s > ${settings}"
 before="$(checksum)"
 apply_both
-out_has "Claude history: transcripts are kept for 120 days, from the cleanupPeriodDays set by hand in ${settings}; claude_history_retention_days (999999) is not applied"
+out_has "Claude history: transcripts are kept for at least 120 days, from the cleanupPeriodDays set by hand in ${settings}; claude_history_retention_days (999999) is not applied"
 one_line
 [[ "$(settings_json | jq .cleanupPeriodDays)" == "120" ]] || fail "a hand-set value was overwritten"
 # Removing it lets the option apply again.
@@ -198,11 +200,11 @@ pass "a hand-set cleanupPeriodDays is kept and named in the log; removing it let
 in_volumes "printf '{\"cleanupPeriodDays\": 30.0}\n' > ${settings}"
 before="$(checksum)"
 apply --env CLAUDE_HISTORY_RETENTION_DAYS=30
-out_has "Claude history: transcripts are kept for 30 days, from claude_history_retention_days"
+out_has "Claude history: transcripts are kept for at least 30 days, from claude_history_retention_days"
 [[ "$(checksum)" == "${before}" ]] || fail "30.0 with the option at 30 was rewritten"
 in_volumes "printf '{\"cleanupPeriodDays\": 1e3}\n' > ${settings}"
 apply
-out_has "Claude history: transcripts are kept for 1000 days, from the cleanupPeriodDays set by hand"
+out_has "Claude history: transcripts are kept for at least 1000 days, from the cleanupPeriodDays set by hand"
 pass "integer-valued literals such as 30.0 and 1e3 are read as 30 and 1000"
 
 # 4. Files Claude Code can't read are left as they are, by both writers;
@@ -238,7 +240,7 @@ blank() {
     local label="$1" content="$2"
     in_volumes "printf '${content}' > ${settings} && chmod 600 ${settings}"
     apply
-    out_has "Claude history: transcripts are kept for 999999 days (effectively forever), from claude_history_retention_days"
+    out_has "Claude history: transcripts are kept for at least 999999 days (effectively forever), from claude_history_retention_days"
     [[ "$(settings_json | jq -c .)" == '{"cleanupPeriodDays":999999}' ]] || fail "${label}: the option was not written: $(settings_json)"
     [[ "$(in_volumes "stat -c %a ${settings}")" == "600" ]] || fail "${label}: the file lost its permissions"
 }
@@ -259,7 +261,7 @@ pass "blank files (whitespace, byte-order mark, non-breaking spaces) and empty f
 # ignored, as Claude ignores it.
 in_volumes "printf '{}\n' > ${settings} && mkdir -p /config/.claude && printf '{\"cleanupPeriodDays\": 14}\n' > /config/.claude/settings.json"
 apply
-out_has "Claude history: transcripts are kept for 14 days, from cleanupPeriodDays in /config/.claude/settings.json, which takes precedence over claude_history_retention_days (999999, set in ${settings})"
+out_has "Claude history: transcripts are kept for at least 14 days, from cleanupPeriodDays in /config/.claude/settings.json, which takes precedence over claude_history_retention_days (999999, set in ${settings})"
 [[ "$(settings_json | jq .cleanupPeriodDays)" == "999999" ]] || fail "the option was not written under a project setting"
 in_volumes "printf '{\"cleanupPeriodDays\": 7}\n' > /config/.claude/settings.local.json"
 apply
@@ -269,7 +271,7 @@ apply
 out_has "Claude history: /config/.claude/settings.json isn't valid JSON, so Claude Code skips deleting old transcripts until that file is fixed. claude_history_retention_days (999999) is set in ${settings} and applies once it is"
 in_volumes ": > /config/.claude/settings.json"
 apply
-out_has "Claude history: transcripts are kept for 999999 days (effectively forever), from claude_history_retention_days"
+out_has "Claude history: transcripts are kept for at least 999999 days (effectively forever), from claude_history_retention_days"
 in_volumes 'rm -rf /config/.claude'
 pass "project settings are reported as the ones in force, a broken project file as the one in the way, and an empty one is ignored"
 
@@ -277,7 +279,7 @@ pass "project settings are reported as the ones in force, a broken project file 
 # the link stays, also for a file directly under /.
 in_volumes "printf '{\"model\": \"opus\"}\n' > /data/home/elsewhere.json && chmod 600 /data/home/elsewhere.json && rm ${settings} && ln -s /data/home/elsewhere.json ${settings}"
 apply_both
-out_has "Claude history: transcripts are kept for 999999 days (effectively forever), from claude_history_retention_days"
+out_has "Claude history: transcripts are kept for at least 999999 days (effectively forever), from claude_history_retention_days"
 in_volumes "test -L ${settings} && jq -e '.cleanupPeriodDays == 999999 and .model == \"opus\" and .permissions.defaultMode == \"auto\"' /data/home/elsewhere.json >/dev/null && [ \"\$(stat -c %a /data/home/elsewhere.json)\" = 600 ]" \
     || fail "the option was not written through the link, or the link or the file's permissions were changed"
 in_volumes "rm ${settings} /data/home/elsewhere.json"
@@ -310,10 +312,75 @@ pass "a self-referencing link is reported as a loop and left alone"
 
 # 9. CLAUDE_CONFIG_DIR moves the user settings, for both writers.
 apply_both --env CLAUDE_CONFIG_DIR=/data/claude-config
-out_has "Claude history: transcripts are kept for 999999 days (effectively forever), from claude_history_retention_days"
+out_has "Claude history: transcripts are kept for at least 999999 days (effectively forever), from claude_history_retention_days"
 [[ "$(in_volumes 'jq -c . /data/claude-config/settings.json')" == '{"cleanupPeriodDays":999999,"permissions":{"defaultMode":"auto"}}' ]] \
     || fail "CLAUDE_CONFIG_DIR was not used"
 pass "the settings under CLAUDE_CONFIG_DIR are used when it is set"
+
+# 10. Valid JSON that fails Claude's own settings checks (a setting of the
+# wrong type) also stops Claude's cleanup (part 2); the add-on doesn't check
+# Claude's schema, so its line promises no deletion.
+in_volumes "rm -rf /data/claude-config && printf '{\"model\": 5}\n' > ${settings}"
+apply
+out_has "Claude history: transcripts are kept for at least 999999 days (effectively forever), from claude_history_retention_days, set as cleanupPeriodDays in ${settings}. Claude Code deletes nothing at all while one of its settings files has an error"
+pass "the log line says Claude Code deletes nothing while a settings file has an error, which the add-on doesn't fully check"
+
+# 11. A file the classifier accepts but jq rejects: one clear line from each
+# writer, without jq's own message.
+in_volumes "printf '{\"k\": \"\\\\ud800\"}\n' > ${settings}"
+before="$(checksum)"
+apply_both
+out_has "because jq couldn't process ${settings}, so the add-on left it as it is"
+out_has "jq couldn't process ${settings}; the add-on leaves it as it is, so the permission mode is not applied"
+grep -q 'jq: ' <<< "${out}" && fail "jq's own message reached the log: ${out}"
+[[ "$(checksum)" == "${before}" ]] || fail "a file jq rejects was changed"
+pass "a file jq can't process is left alone with one clear line per writer and no raw jq output"
+
+# 12. The record of the value written can't be saved: nothing lands inside a
+# directory in its place.
+in_volumes "rm ${settings} /data/claude-retention.json && mkdir /data/claude-retention.json"
+apply
+out_has "/data/claude-retention.json isn't a regular file, so the add-on can't record the value it wrote"
+apply --env CLAUDE_HISTORY_RETENTION_DAYS=45
+in_volumes '[ -z "$(ls -A /data/claude-retention.json)" ] && [ -z "$(find /data -maxdepth 1 -name "claude-retention.json.*")" ]' \
+    || fail "files were left in or beside /data/claude-retention.json"
+in_volumes "rmdir /data/claude-retention.json && rm ${settings}"
+pass "a directory in place of the record is reported and left empty"
+
+# 13. The classifier itself fails (python3 broken): the writers fall back to
+# jq, so a missing, empty or valid file still gets both settings, and the log
+# says the check failed without claiming a pause or a hand-set value.
+broken_python="printf '#!/bin/sh\nexit 1\n' > /usr/local/bin/python3 && chmod +x /usr/local/bin/python3"
+PRE="${broken_python}"
+apply_both
+out_has "Claude history: the add-on couldn't check Claude's settings files (its python3 check failed), so it can't tell which retention Claude Code applies. claude_history_retention_days (999999) is set as cleanupPeriodDays in ${settings}"
+out_has "Setting default permission mode: auto"
+one_line
+for claim in "skips deleting" "set by hand" "couldn't be checked by the add-on" "the permission mode is not applied"; do
+    grep -qF "${claim}" <<< "${out}" && fail "with python3 broken, the log claims: ${claim}"$'\n'"${out}"
+done
+[[ "$(settings_json | jq -c .)" == '{"cleanupPeriodDays":999999,"permissions":{"defaultMode":"auto"}}' ]] \
+    || fail "with python3 broken, a missing settings file did not get both settings: $(settings_json)"
+in_volumes "printf '{\"model\": \"opus\", \"cleanupPeriodDays\": 999999}\n' > ${settings}"
+PRE="${broken_python}"
+apply_both --env CLAUDE_HISTORY_RETENTION_DAYS=45
+[[ "$(settings_json | jq -c .)" == '{"model":"opus","cleanupPeriodDays":45,"permissions":{"defaultMode":"auto"}}' ]] \
+    || fail "with python3 broken, the add-on's own value was not replaced in a valid file: $(settings_json)"
+in_volumes "jq '.cleanupPeriodDays = 120' ${settings} > /tmp/s && cat /tmp/s > ${settings}"
+PRE="${broken_python}"
+apply
+out_has "claude_history_retention_days (999999) is not applied: ${settings} has cleanupPeriodDays 120, which the add-on didn't write"
+[[ "$(settings_json | jq .cleanupPeriodDays)" == "120" ]] || fail "with python3 broken, a value the add-on didn't write was replaced"
+in_volumes "printf '{\"model\": \"opus\",\n' > ${settings}"
+before="$(checksum)"
+PRE="${broken_python}"
+apply_both
+out_has "is not applied: the add-on leaves ${settings} as it is, because jq can't read it as one JSON object either"
+out_has "${settings} couldn't be checked (the add-on's python3 check failed) and isn't one JSON object jq can read; the add-on leaves it as it is, so the permission mode is not applied"
+grep -qF "skips deleting" <<< "${out}" && fail "with python3 broken, the log claims a pause: ${out}"
+[[ "$(checksum)" == "${before}" ]] || fail "with python3 broken, a malformed file was changed"
+in_volumes "rm ${settings}"
+pass "with the classifier broken, both settings are still written to a missing or valid file, other values and malformed files are kept, and the log says the check failed"
 
 # --- Part 2: the Claude Code in the image ----------------------------------
 
@@ -444,6 +511,11 @@ old_kept() {
 claude_version="$(docker run --rm --network none --entrypoint bash "${IMAGE}" -c '/root/.local/bin/claude --version')"
 echo "Claude Code in the image: ${claude_version}"
 
+# A python3 that always fails, to stand in for a broken classifier.
+stub_dir="$(mktemp -d)"
+printf '#!/bin/sh\nexit 1\n' > "${stub_dir}/python3"
+chmod 755 "${stub_dir}/python3"
+
 # label|seed|expect cleanup|docker args. Run side by side: Claude's offline
 # cleanup takes a while to start.
 scenarios=(
@@ -456,6 +528,8 @@ scenarios=(
     "zeros|printf '{\"cleanupPeriodDays\": 00030}\\n' > ${settings}|no|"
     "loop|ln -s ${settings} ${settings}|no|"
     "project|mkdir -p /config/.claude && printf '{\"x\":\\n' > /config/.claude/settings.json|no|--env CLAUDE_HISTORY_RETENTION_DAYS=30"
+    "schema|mkdir -p /config/.claude && printf '{\"model\": 5}\\n' > /config/.claude/settings.json|no|--env CLAUDE_HISTORY_RETENTION_DAYS=30"
+    "nopython|:|yes|--mount type=bind,src=${stub_dir}/python3,dst=/usr/local/bin/python3,readonly"
 )
 for s in "${scenarios[@]}"; do
     IFS='|' read -r label seed _ args <<< "${s}"
@@ -469,19 +543,19 @@ done
 malformed_sum="$(docker exec "$(addon malformed)" sha256sum "${settings}")"
 wait_cleanups
 
-log_has short "Claude history: transcripts are kept for 30 days, from claude_history_retention_days"
+log_has short "Claude history: transcripts are kept for at least 30 days, from claude_history_retention_days"
 old_gone short
 pass "with a 30-day retention, Claude deletes the 60-day-old transcript and its session folder, and keeps memory"
 
-log_has default "Claude history: transcripts are kept for 999999 days (effectively forever), from claude_history_retention_days"
+log_has default "Claude history: transcripts are kept for at least 999999 days (effectively forever), from claude_history_retention_days"
 old_kept default
 pass "with the default retention, Claude ran its cleanup and kept the 60-day-old transcript"
 
-log_has handset "Claude history: transcripts are kept for 30 days, from the cleanupPeriodDays set by hand in ${settings}"
+log_has handset "Claude history: transcripts are kept for at least 30 days, from the cleanupPeriodDays set by hand in ${settings}"
 old_gone handset
 pass "a hand-set 30 days is kept by the add-on, and Claude applies it"
 
-log_has bom "Claude history: transcripts are kept for 999999 days (effectively forever), from claude_history_retention_days"
+log_has bom "Claude history: transcripts are kept for at least 999999 days (effectively forever), from claude_history_retention_days"
 old_kept bom
 pass "a settings file of only a byte-order mark and a non-breaking space gets the option, and Claude keeps the old transcript"
 
@@ -505,5 +579,13 @@ pass "with a self-referencing settings link, the log says the cleanup is paused,
 log_has project "Claude history: /config/.claude/settings.json isn't valid JSON, so Claude Code skips deleting old transcripts until that file is fixed"
 old_kept project
 pass "with a malformed project settings file, the log says the cleanup is paused, and Claude skips it"
+
+log_has schema "Claude Code deletes nothing at all while one of its settings files has an error"
+old_kept schema
+pass "with a valid JSON project file holding a setting of the wrong type, Claude skips its cleanup, and the log promises no deletion"
+
+log_has nopython "Claude history: the add-on couldn't check Claude's settings files (its python3 check failed)"
+old_kept nopython
+pass "with the classifier broken, the option is still written, and Claude ran its cleanup and kept the old transcript"
 
 echo "All retention checks passed (${claude_version})"

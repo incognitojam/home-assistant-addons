@@ -192,7 +192,7 @@ configure_permission_mode() {
     # working — so failures here only warn and continue (never abort startup).
     status=$(claude_settings_status "$settings_file")
     case "$status" in
-        unset | value\ * | invalid\ *)
+        unset | value\ * | invalid\ * | "unchecked object")
             if jq -e --arg mode "$mode" '.permissions.defaultMode == $mode' "$settings_file" >/dev/null 2>&1; then
                 current=true
             fi
@@ -208,8 +208,12 @@ configure_permission_mode() {
             case "$status" in
                 dangling\ *) status="is a symbolic link to $(log_safe "${status#dangling }"), which doesn't exist" ;;
                 unreadable\ *) status="${status#unreadable }" ;;
+                unchecked\ *) status="couldn't be checked (the add-on's python3 check failed) and isn't one JSON object jq can read" ;;
             esac
             bashio::log.warning "$(log_safe "$settings_file") ${status}; the add-on leaves it as it is, so the permission mode is not applied. Fix or remove that file and restart the add-on"
+            ;;
+        3)
+            bashio::log.warning "jq couldn't process $(log_safe "$settings_file"); the add-on leaves it as it is, so the permission mode is not applied"
             ;;
         *)
             bashio::log.warning "Could not update $(log_safe "$settings_file"); leaving permission mode unchanged"

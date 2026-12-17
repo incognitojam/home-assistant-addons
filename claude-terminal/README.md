@@ -25,7 +25,7 @@ See the add-on's **Documentation** tab in Home Assistant, or [DOCS.md](DOCS.md),
 - Network access, security, and persistent data.
 - Examples and troubleshooting.
 
-This repository also has **Outpost for T3 Code** (unofficial), which runs Claude Code and Codex for the T3 Code apps instead of a browser terminal. This add-on keeps working; see "Outpost, another add-on in this repository" in [DOCS.md](DOCS.md) if you're curious.
+This repository also has **Outpost for T3 Code** (unofficial), which runs Claude Code and Codex for the T3 Code apps instead of a browser terminal. This add-on keeps working; see "Outpost, another add-on in this repository" in [DOCS.md](DOCS.md).
 
 ## Project
 
