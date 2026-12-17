@@ -19,7 +19,7 @@ jobs:
     name: Build Docker Image
     # Keep both architectures on Ubuntu 24.04 for Playwright system dependencies.
     runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 13
+    timeout-minutes: 18
     strategy:
       fail-fast: false
       matrix:
@@ -165,6 +165,17 @@ jobs:
             --entrypoint /bin/bash \
             local/claude-terminal:${{ matrix.arch }} \
             -s < claude-terminal/tests/native-launcher.sh
+
+      # The Claude history retention option and the start-up settings writes,
+      # then the Claude Code baked into the image deleting, keeping or not
+      # cleaning up a 60-day-old transcript as the add-on's log says, all
+      # without a network.
+      - name: Test Claude history retention
+        if: inputs.addon == 'claude-terminal'
+        timeout-minutes: 8
+        env:
+          IMAGE: local/claude-terminal:${{ matrix.arch }}
+        run: claude-terminal/tests/retention.sh
 
       # Native runners exercise both add-on architectures with Chromium and WebKit.
       - name: Set up Node.js for e2e tests

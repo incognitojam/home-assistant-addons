@@ -5,6 +5,8 @@ set -e
 set -o pipefail
 
 readonly TTYD_SOCKET=/run/ttyd.sock
+# shellcheck source=scripts/claude-settings.sh
+. /opt/scripts/claude-settings.sh
 
 # Read an add-on option with a robust fallback.
 #
@@ -140,6 +142,10 @@ init_environment() {
         echo 'export PATH="$HOME/.local/bin:/root/.local/bin:${PATH}"' >> /root/.bashrc
     fi
 
+    # Claude deletes transcripts older than its retention when a session
+    # starts, so set it before anything here runs Claude.
+    configure_claude_retention
+
     bootstrap_claude_launcher
 
     # Configure Claude Code's built-in background auto-updater.
@@ -170,41 +176,45 @@ init_environment() {
 # it here means every launch path picks it up: auto-launch, the session picker,
 # and any `claude` the user runs manually. Users can still cycle modes during a
 # session with Shift+Tab — this only sets the starting default on each boot.
+#
+# The write goes through claude_settings_update, like the history retention:
+# only this key changes, and only when it differs. A settings file Claude can't
+# read (malformed JSON, for example) is left for the user to repair rather than
+# replaced, so the other settings in it aren't lost.
 configure_permission_mode() {
-    local mode
+    local mode settings_file status rc=0 current=false
     mode=$(get_addon_option 'permission_mode' 'auto' "${PERMISSION_MODE:-}")
-
-    local config_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-    local settings_file="$config_dir/settings.json"
+    settings_file=$(claude_user_settings)
 
     bashio::log.info "Setting default permission mode: ${mode}"
 
     # Setting the default mode is a convenience, not critical to the terminal
     # working — so failures here only warn and continue (never abort startup).
-    if ! mkdir -p "$config_dir"; then
-        bashio::log.warning "Could not create ${config_dir}; leaving permission mode unset"
-        return 0
+    status=$(claude_settings_status "$settings_file")
+    case "$status" in
+        unset | value\ * | invalid\ *)
+            if jq -e --arg mode "$mode" '.permissions.defaultMode == $mode' "$settings_file" >/dev/null 2>&1; then
+                current=true
+            fi
+            ;;
+    esac
+    if [ "$current" = "false" ]; then
+        # shellcheck disable=SC2016 # a jq variable
+        claude_settings_update "$settings_file" '.permissions.defaultMode = $mode' --arg mode "$mode" || rc=$?
     fi
-
-    # Start from existing settings when valid, otherwise a fresh object, so we
-    # never clobber other settings the user (or Claude) has written.
-    if [ ! -s "$settings_file" ] || ! jq empty "$settings_file" 2>/dev/null; then
-        echo '{}' > "$settings_file" 2>/dev/null || true
-    fi
-
-    # Merge permissions.defaultMode, preserving any other settings.
-    local tmp
-    if ! tmp="$(mktemp)"; then
-        bashio::log.warning "Could not create a temp file; leaving permission mode unchanged"
-        return 0
-    fi
-    if jq --arg mode "$mode" '.permissions.defaultMode = $mode' "$settings_file" > "$tmp" 2>/dev/null \
-        && mv "$tmp" "$settings_file" 2>/dev/null; then
-        chmod 644 "$settings_file" 2>/dev/null || true
-    else
-        rm -f "$tmp"
-        bashio::log.warning "Could not update ${settings_file}; leaving permission mode unchanged"
-    fi
+    case "$rc" in
+        0) ;;
+        2)
+            case "$status" in
+                dangling\ *) status="is a symbolic link to $(log_safe "${status#dangling }"), which doesn't exist" ;;
+                unreadable\ *) status="${status#unreadable }" ;;
+            esac
+            bashio::log.warning "$(log_safe "$settings_file") ${status}; the add-on leaves it as it is, so the permission mode is not applied. Fix or remove that file and restart the add-on"
+            ;;
+        *)
+            bashio::log.warning "Could not update $(log_safe "$settings_file"); leaving permission mode unchanged"
+            ;;
+    esac
 
     # 'auto' mode is gated behind an opt-in for non-first-party providers (Bedrock,
     # Vertex AI, Foundry) and is harmless to set for first-party Anthropic logins.

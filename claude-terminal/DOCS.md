@@ -19,8 +19,24 @@ Set these in the add-on's **Configuration** tab, then save and restart:
 | `auto_update_claude` | `true` | Enable Claude's native background updater; a downloaded version takes effect on the next Claude launch. Disabling sets `DISABLE_AUTOUPDATER=1`; it does not roll back a version already installed in persistent storage. |
 | `permission_mode` | `auto` | Set Claude's `permissions.defaultMode` at add-on startup for automatic, picker, and manual launches. Choose `auto`, `acceptEdits`, `default`, or `plan`. |
 | `claude_code_oauth_token` | empty | Sign Claude in with a [long-lived token](#long-lived-token) instead of `/login`. Leave empty to use `/login`. |
+| `claude_history_retention_days` | `999999` | How many days Claude keeps its session transcripts before deleting them. See [Claude history retention](#claude-history-retention). |
 
 Permission modes: `auto` uses an AI classifier to approve or deny actions; `acceptEdits` automatically accepts file edits; `default` prompts before risky actions; `plan` is read-only planning. The add-on opts into auto mode, and availability depends on your Claude account/model. Use `default` if you prefer to approve actions yourself. **Shift+Tab** changes modes within a session.
+
+## Claude history retention
+
+Claude Code deletes its own session transcripts (with their subagent transcripts and tool results) once they are older than its `cleanupPeriodDays` setting, 30 days unless set. It checks when a session starts, at most about once a day, and goes by each file's modification time. Its memory files aren't affected. A deleted conversation is gone from `claude -r` and **Resume from conversation list**, and Claude can no longer read it.
+
+The `claude_history_retention_days` option sets that number. Its default, 999999, keeps history effectively forever. At every start, before anything can run Claude, the add-on writes it as `cleanupPeriodDays` into Claude's user settings, `/data/home/.claude/settings.json`. The log's `Claude history:` line says which retention is in force and where it comes from.
+
+- The add-on changes only that one key, only when needed, and keeps your other Claude settings and the file's permissions. It replaces the file in one step, so Claude never reads a half-written file. If the file is a symbolic link to another file, the add-on writes into that file and keeps the link.
+- It remembers the value it wrote, in `/data/claude-retention.json`. A different `cleanupPeriodDays` that you put in the settings file yourself is kept: the log names it and says the option isn't applied. Remove it from the file to use the option again.
+- A settings file Claude Code can't read, such as one that isn't valid JSON, is left untouched, and the log says so. Claude Code skips its cleanup while one of its settings files is like that, or holds a `cleanupPeriodDays` it rejects (such as `0`, `-5` or `true`), so nothing is deleted until it is fixed. The default permission mode isn't applied either until it is fixed.
+- A symbolic link to a file that doesn't exist is left alone too, but Claude Code reads it as no settings and applies its default of 30 days. The log says so as an error; remove the link, or point it at a file, and restart.
+- A `cleanupPeriodDays` in `/config/.claude/settings.json` or `/config/.claude/settings.local.json` takes precedence over the user settings for Claude in `/config`, where the terminal starts. The log says when one does.
+- Lowering the option makes Claude delete older transcripts the next time a session starts, within about a day. Transcripts that are already deleted, including any removed before this option existed, can't be brought back by the add-on, only from a backup that has them.
+
+The range is 1 to 999999 days. Claude Code rejects `0`; some older versions took it to mean "don't save transcripts at all".
 
 ## Long-lived token
 
@@ -80,6 +96,12 @@ Claude can read and change your live HA configuration and use HA APIs. Back up b
 
 The add-on writes Claude's Home Assistant context to `/data/home/.claude/rules/home-assistant.md` on every start; don't edit this file because it is replaced. Put your own instructions in `/config/CLAUDE.md`. An unmodified `/config/CLAUDE.md` installed by an earlier version is removed; an edited copy is kept.
 
+## Outpost, another add-on in this repository
+
+This repository also has **Outpost for T3 Code**, an unofficial add-on that runs a [T3 Code](https://github.com/pingdotgg/t3code) server on your Home Assistant machine. With it, you use Claude Code and Codex on your configuration from the T3 Code apps on your computer or phone instead of from this browser terminal. Nobody has to move: this add-on keeps working as it is.
+
+If you'd like to try it, Outpost 0.1.2 or later can copy this add-on's Claude history and memory for the `/config` project across, with its **Import from the terminal add-ons** option or the `outpost-import` command. It never copies sign-ins, so you sign in to Claude again in Outpost. Keep this add-on installed until you have checked the result in Outpost. Outpost's documentation explains the details in [Coming from the terminal add-ons](https://github.com/incognitojam/home-assistant-addons/blob/main/outpost/DOCS.md#coming-from-the-terminal-add-ons).
+
 ## Home Assistant examples
 
 Ask these in an interactive Claude session:
@@ -95,7 +117,8 @@ Review edits before applying them. From the shell, `ha core check` validates HA 
 
 - **Terminal will not load:** check that the add-on is running and inspect its **Logs** tab. The terminal is only served through ingress (the sidebar panel or **OPEN WEB UI**).
 - **Sign-in or API errors:** follow Claude's login prompts and check internet connectivity. With `claude_code_oauth_token` set, a wrong or expired token still starts Claude and fails on the first message, for example `API Error: 401 OAuth access token is invalid.` Ignore its hint to run `/login`: replace the token with a new one from `claude setup-token`, or clear the option to use `/login`. From the shell, `claude auth --help` shows the installed CLI's authentication commands. Authentication belongs to Claude, not a separate add-on helper.
-- **Unexpected permission mode:** confirm the option, save, and restart; inspect the add-on logs for the selected mode or a settings-write warning. Startup reapplies the configured default.
+- **Unexpected permission mode:** confirm the option, save, and restart; inspect the add-on logs for the selected mode or a settings-write warning. Startup reapplies the configured default. If the log says `settings.json` isn't valid JSON, fix that file (for example with `jq . /data/home/.claude/settings.json` in the shell to find the error) or remove it, then restart.
+- **Old conversations are missing:** check the log's `Claude history:` line, which says which retention is in force and why. See [Claude history retention](#claude-history-retention).
 - **Claude version does not change:** check `auto_update_claude` and the startup log. The native updater runs in the background; after it installs an update, exit Claude with `/exit` and reconnect to start the new version. Refreshing alone resumes the running version. Run `claude --version` and `claude doctor` from the shell to check the selected version and installation health. Older add-on launchers are migrated to the bundled version once; Claude then selects updates according to its configured release channel. An already downloaded newer file is not automatically selected during migration, and disabling auto-update keeps the selected version.
 
 For add-on problems, use the [repository issue tracker](https://github.com/incognitojam/home-assistant-addons/issues). Include relevant logs without credentials or tokens.
