@@ -507,7 +507,7 @@ write_retention() {
     else
         chmod 644 "$tmp"
     fi
-    if grep -q '[^[:space:]]' "$file" 2>/dev/null; then
+    if ! claude_settings_blank "$file"; then
         jq --argjson days "$days" '.cleanupPeriodDays = $days' "$file" > "$tmp" || { rm -f "$tmp"; return 1; }
     else
         jq -n --argjson days "$days" '{cleanupPeriodDays: $days}' > "$tmp" || { rm -f "$tmp"; return 1; }
@@ -855,6 +855,8 @@ start_server() {
     fi
 
     apply_names &
+    # The Supervisor watchdog's health check (port 3774, see health.py).
+    python3 -I /opt/outpost/health.py &
 
     # T3 Code logs its own pairing URL on start. It points at 127.0.0.1 inside
     # the add-on, so it can't be used from another device; drop its token.

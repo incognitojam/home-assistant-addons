@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3
+
+- **Watchdog health check.** With **Watchdog** on (the add-on's **Info** tab), Home Assistant now also restarts the add-on when T3 Code is running but stops answering, not only when it exits. It works with LAN access on or off and opens nothing new to the network.
+- The log no longer repeats a `keep-awake sleep inhibitor stopped` warning while agents work.
+- A Claude settings file holding only a byte-order mark or non-breaking spaces is now treated as empty, like Claude Code does, so the history retention option is written into it.
+
 ## 0.1.2
 
 - **Claude's history is kept effectively forever by default.** Claude Code deletes session transcripts older than 30 days when it starts, going by the files' dates. With 0.1.1, that removed imported transcripts older than 30 days the first time Claude ran in Outpost (memory files were not affected). The new **Claude history retention (days)** option, default 999999, sets Claude Code's `cleanupPeriodDays` in its user settings at every start, before anything can start Claude. Your other Claude settings and the file's permissions are kept, a `cleanupPeriodDays` you set yourself is left alone, and a settings file that isn't one valid JSON object isn't touched. The log's `Claude history:` line says which retention is in force and why. See "Claude history retention" in the documentation.

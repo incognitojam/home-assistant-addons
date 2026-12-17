@@ -80,7 +80,7 @@ What is copied:
 - **Claude Code**: what it kept for the `/config` project: session transcripts (with subagent transcripts and tool results) and its memory folder. Claude in Outpost uses that memory straight away.
 - **Codex**: its sessions (`sessions` and `archived_sessions`) and its `memories` folder.
 
-Imported sessions don't appear as T3 Code threads, for either agent. They are there for agents to read, and in the agents' own session lists.
+Imported sessions don't appear as T3 Code threads, for either agent. They are there for agents to read, and in the agents' own session lists. On a real install, Codex's own resume list showed the imported sessions a person had started; automated review runs and empty sessions aren't listed there.
 
 Only those folders are read. Within them, files whose names look like sign-ins, keys or settings (such as `auth.json`, `.credentials.json`, `credentials.json`, `.env`, `settings.json`, `id_rsa`, `*.pem` and `*.key`, in any letter case and with any suffix such as `.bak`) are left out too, and the log names them.
 
@@ -128,7 +128,7 @@ The **Claude history retention (days)** option sets that number. Its default, 99
 
 - The add-on changes only that one key, only when needed, and keeps your other Claude settings and the file's permissions. It replaces the file in one step, so Claude never reads a half-written file. If the file is a symbolic link to another file, the add-on writes into that file and keeps the link.
 - It remembers the value it wrote (in `/data/outpost/claude-retention.json`). A different `cleanupPeriodDays` that you put in that file yourself is kept: the log names it and says the option isn't applied. Remove it from the file to use the option again.
-- A settings file that isn't one valid JSON object is left untouched, and the log says so. Claude Code skips its cleanup while one of its settings files is like that, or holds a `cleanupPeriodDays` it rejects (such as `0`, `30.5` or `"30"`), so nothing is deleted until it is fixed.
+- An empty file, or one of only whitespace, counts as no settings, and the add-on writes the option into it. Any other settings file that isn't one valid JSON object is left untouched, and the log says so. Claude Code skips its cleanup while one of its settings files is like that, or holds a `cleanupPeriodDays` it rejects (such as `0`, `30.5` or `"30"`), so nothing is deleted until it is fixed.
 - A symbolic link to a file that doesn't exist is left alone too, but Claude Code reads it as no settings and applies its default of 30 days. The log says so as an error; remove the link, or point it at a file, and restart.
 - A `cleanupPeriodDays` in `/config/.claude/settings.json` or `/config/.claude/settings.local.json` takes precedence over the user settings, for Claude in `/config`. The log says when one does.
 - Lowering the option makes Claude delete older transcripts within about a day. Deleted transcripts can't be recovered from Outpost, only from a backup, or from the terminal add-on while it is installed (see above).
@@ -205,6 +205,10 @@ Agents work in `/config`, which belongs to Home Assistant's own backups. Anythin
 ## Updates
 
 New add-on versions bring new T3 Code versions after they have been tested. Running `t3 update` in the add-on is refused, and T3 Code's in-app server update doesn't apply here. Claude Code and Codex update themselves, or with **Update now** on their cards in **Settings → Providers**.
+
+## Watchdog
+
+Turn on **Watchdog** on the add-on's **Info** tab. Home Assistant then restarts the add-on when it stops, and also when T3 Code is still running but no longer answers: it checks every 2 minutes and restarts after two failed checks in a row. The check asks only whether T3 Code answers inside the add-on, so it works with LAN access off and makes T3 Code reachable to nothing new.
 
 ## Limits
 

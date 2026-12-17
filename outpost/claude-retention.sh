@@ -14,9 +14,9 @@
 # transcripts"). Missing means 30. Claude Code skips the cleanup while a
 # settings file it reads is malformed JSON, not exactly one JSON object, a
 # directory, or holds a cleanupPeriodDays it rejects (0, 30.5, "30", null).
-# A missing file, a dangling symlink, and a file of only whitespace count as
-# no settings, so the default of 30 applies; a 0-byte user settings file
-# pauses the cleanup, a 0-byte project file doesn't. Local and project
+# A missing file, a dangling symlink, and a file of only whitespace (also a
+# byte-order mark or non-breaking spaces) count as no settings, so the
+# default of 30 applies; a 0-byte user settings file pauses the cleanup, a 0-byte project file doesn't. Local and project
 # settings in /config/.claude override the user's.
 
 # The user settings file Outpost writes the option into. Outpost doesn't set
@@ -27,6 +27,12 @@ claude_user_settings() {
 
 readonly CLAUDE_DEFAULT_RETENTION=30
 readonly CLAUDE_MAX_RETENTION=9007199254740991
+
+# True when a file ($1) holds nothing but whitespace, a UTF-8 byte-order mark
+# and non-breaking spaces, which Claude Code reads as no settings.
+claude_settings_blank() {
+    ! LC_ALL=C sed 's/\xef\xbb\xbf//g; s/\xc2\xa0//g' "$1" 2>/dev/null | grep -q '[^[:space:]]'
+}
 
 # Classify one settings file ($1). Prints one of:
 #   absent            no such file, or only whitespace
@@ -55,7 +61,7 @@ claude_settings_retention() {
         echo empty
         return 0
     fi
-    if ! grep -q '[^[:space:]]' "$file" 2>/dev/null; then
+    if claude_settings_blank "$file"; then
         echo absent
         return 0
     fi
