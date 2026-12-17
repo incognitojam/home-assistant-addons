@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.51
+
+### Documentation
+- Mention Outpost for T3 Code, another add-on in this repository that lets you use Codex and Claude Code from the T3 Code apps and can import this app's Codex sessions. This app works as before; see the new Outpost section in the documentation.
+
 ## 0.2.50
 
 ### Maintenance

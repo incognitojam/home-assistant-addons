@@ -17,6 +17,8 @@ A Home Assistant app that opens the OpenAI Codex CLI in a browser terminal.
 
 See [DOCS.md](DOCS.md) for setup and usage details.
 
+To use Codex from the T3 Code apps instead of a browser terminal, this repository also has [Outpost for T3 Code](https://github.com/incognitojam/home-assistant-addons/tree/main/outpost), which can import this app's Codex sessions. This app keeps working as it is; see the Outpost section in [DOCS.md](DOCS.md).
+
 ## Development
 
 CI builds both supported architectures and tests actual Codex daemon startup, version reporting, and shutdown. The daemon test uses a disposable container with empty state, no network access, and no credentials or model requests. Approval tests exercise the installed authentication launcher and native config loading with synthetic credentials, checking automatic review defaults and saved user overrides without model requests.
