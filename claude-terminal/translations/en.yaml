@@ -29,5 +29,6 @@ configuration:
     description: >-
       Claude Code deletes session transcripts older than this when it starts
       (its own default is 30). The default, 999999, keeps them effectively
-      forever. Memory files aren't affected. A cleanupPeriodDays you set
-      yourself in Claude's settings takes precedence.
+      forever. Memory files aren't affected. Written to Claude's
+      cleanupPeriodDays setting at every start, replacing a value set there by
+      hand.

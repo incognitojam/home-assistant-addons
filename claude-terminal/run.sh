@@ -5,8 +5,6 @@ set -e
 set -o pipefail
 
 readonly TTYD_SOCKET=/run/ttyd.sock
-# shellcheck source=scripts/claude-settings.sh
-. /opt/scripts/claude-settings.sh
 
 # Read an add-on option with a robust fallback.
 #
@@ -142,10 +140,6 @@ init_environment() {
         echo 'export PATH="$HOME/.local/bin:/root/.local/bin:${PATH}"' >> /root/.bashrc
     fi
 
-    # Claude deletes transcripts older than its retention when a session
-    # starts, so set it before anything here runs Claude.
-    configure_claude_retention
-
     bootstrap_claude_launcher
 
     # Configure Claude Code's built-in background auto-updater.
@@ -176,49 +170,41 @@ init_environment() {
 # it here means every launch path picks it up: auto-launch, the session picker,
 # and any `claude` the user runs manually. Users can still cycle modes during a
 # session with Shift+Tab — this only sets the starting default on each boot.
-#
-# The write goes through claude_settings_update, like the history retention:
-# only this key changes, and only when it differs. A settings file Claude can't
-# read (malformed JSON, for example) is left for the user to repair rather than
-# replaced, so the other settings in it aren't lost.
 configure_permission_mode() {
-    local mode settings_file status rc=0 current=false
+    local mode
     mode=$(get_addon_option 'permission_mode' 'auto' "${PERMISSION_MODE:-}")
-    settings_file=$(claude_user_settings)
+
+    local config_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+    local settings_file="$config_dir/settings.json"
 
     bashio::log.info "Setting default permission mode: ${mode}"
 
     # Setting the default mode is a convenience, not critical to the terminal
     # working — so failures here only warn and continue (never abort startup).
-    status=$(claude_settings_status "$settings_file")
-    case "$status" in
-        unset | value\ * | invalid\ * | "unchecked object")
-            if jq -e --arg mode "$mode" '.permissions.defaultMode == $mode' "$settings_file" >/dev/null 2>&1; then
-                current=true
-            fi
-            ;;
-    esac
-    if [ "$current" = "false" ]; then
-        # shellcheck disable=SC2016 # a jq variable
-        claude_settings_update "$settings_file" '.permissions.defaultMode = $mode' --arg mode "$mode" || rc=$?
+    if ! mkdir -p "$config_dir"; then
+        bashio::log.warning "Could not create ${config_dir}; leaving permission mode unset"
+        return 0
     fi
-    case "$rc" in
-        0) ;;
-        2)
-            case "$status" in
-                dangling\ *) status="is a symbolic link to $(log_safe "${status#dangling }"), which doesn't exist" ;;
-                unreadable\ *) status="${status#unreadable }" ;;
-                unchecked\ *) status="couldn't be checked (the add-on's python3 check failed) and isn't one JSON object jq can read" ;;
-            esac
-            bashio::log.warning "$(log_safe "$settings_file") ${status}; the add-on leaves it as it is, so the permission mode is not applied. Fix or remove that file and restart the add-on"
-            ;;
-        3)
-            bashio::log.warning "jq couldn't process $(log_safe "$settings_file"); the add-on leaves it as it is, so the permission mode is not applied"
-            ;;
-        *)
-            bashio::log.warning "Could not update $(log_safe "$settings_file"); leaving permission mode unchanged"
-            ;;
-    esac
+
+    # Start from existing settings when valid, otherwise a fresh object, so we
+    # never clobber other settings the user (or Claude) has written.
+    if [ ! -s "$settings_file" ] || ! jq empty "$settings_file" 2>/dev/null; then
+        echo '{}' > "$settings_file" 2>/dev/null || true
+    fi
+
+    # Merge permissions.defaultMode, preserving any other settings.
+    local tmp
+    if ! tmp="$(mktemp)"; then
+        bashio::log.warning "Could not create a temp file; leaving permission mode unchanged"
+        return 0
+    fi
+    if jq --arg mode "$mode" '.permissions.defaultMode = $mode' "$settings_file" > "$tmp" 2>/dev/null \
+        && mv "$tmp" "$settings_file" 2>/dev/null; then
+        chmod 644 "$settings_file" 2>/dev/null || true
+    else
+        rm -f "$tmp"
+        bashio::log.warning "Could not update ${settings_file}; leaving permission mode unchanged"
+    fi
 
     # 'auto' mode is gated behind an opt-in for non-first-party providers (Bedrock,
     # Vertex AI, Foundry) and is harmless to set for first-party Anthropic logins.
@@ -227,6 +213,45 @@ configure_permission_mode() {
     if [ "$mode" = "auto" ]; then
         export CLAUDE_CODE_ENABLE_AUTO_MODE=1
         bashio::log.info "Auto mode opt-in enabled (CLAUDE_CODE_ENABLE_AUTO_MODE=1)"
+    fi
+}
+
+# Set Claude's transcript retention (cleanupPeriodDays) in its user settings.
+#
+# Claude deletes session transcripts older than cleanupPeriodDays (30 days when
+# unset) when a session starts. The claude_history_retention_days option owns
+# this key: it is written on every start, so a value edited into the file by
+# hand is replaced. Like the permission mode, failures only warn.
+configure_claude_retention() {
+    local days settings_file tmp mode ok=true
+    days=$(get_addon_option 'claude_history_retention_days' '999999' "${CLAUDE_HISTORY_RETENTION_DAYS:-}")
+    [[ "$days" =~ ^[1-9][0-9]{0,5}$ ]] || days=999999
+    settings_file="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+
+    if [ -L "$settings_file" ]; then
+        bashio::log.warning "Claude history: ${settings_file} is a symbolic link; leaving it unchanged, so cleanupPeriodDays is not set"
+        return 0
+    fi
+    if [ "$(jq '.cleanupPeriodDays' "$settings_file" 2>/dev/null)" = "$days" ]; then
+        bashio::log.info "Claude history: cleanupPeriodDays is ${days} in ${settings_file}"
+        return 0
+    fi
+    mode=644
+    [ -s "$settings_file" ] && mode=$(stat -c %a "$settings_file" 2>/dev/null || echo 644)
+    if ! mkdir -p "${settings_file%/*}" || ! tmp=$(mktemp "${settings_file}.XXXXXX"); then
+        bashio::log.warning "Claude history: could not write ${settings_file}; cleanupPeriodDays is not set"
+        return 0
+    fi
+    if [ -s "$settings_file" ]; then
+        jq --argjson days "$days" '.cleanupPeriodDays = $days' "$settings_file" > "$tmp" 2>/dev/null || ok=false
+    else
+        jq -n --argjson days "$days" '{cleanupPeriodDays: $days}' > "$tmp" 2>/dev/null || ok=false
+    fi
+    if [ "$ok" = true ] && chmod "$mode" "$tmp" && mv "$tmp" "$settings_file"; then
+        bashio::log.info "Claude history: cleanupPeriodDays set to ${days} in ${settings_file}"
+    else
+        rm -f "$tmp"
+        bashio::log.warning "Claude history: could not set cleanupPeriodDays in ${settings_file} (not a JSON object?); leaving it unchanged"
     fi
 }
 
@@ -427,6 +452,7 @@ main() {
 
     init_environment
     configure_permission_mode
+    configure_claude_retention
     configure_oauth_token
     install_tools
     install_claude_context

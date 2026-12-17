@@ -3,11 +3,8 @@
 ## 1.11.0
 
 ### 🛠️ Improvements
-- **Claude's history is kept effectively forever by default**: Claude Code deletes its session transcripts once they are older than 30 days, unless told otherwise. The new **Claude history retention (days)** option, default 999999, sets Claude Code's `cleanupPeriodDays` at every start, before Claude can run. Your other Claude settings and the file's permissions are kept, and a `cleanupPeriodDays` you set yourself is left alone. Transcripts deleted before this update can't be brought back by the add-on; Claude's memory files were never affected. The log's `Claude history:` line says which retention is in force. See "Claude history retention" in the Documentation tab.
+- **Claude's history is kept effectively forever by default**: Claude Code deletes its session transcripts once they are older than 30 days, unless told otherwise. The new **Claude history retention (days)** option, default 999999, sets Claude Code's `cleanupPeriodDays` in its user settings at every start, keeping your other settings. Transcripts deleted before this update can't be brought back by the add-on; Claude's memory files were never affected. See "Claude history retention" in the Documentation tab.
 - **Outpost, another add-on in this repository**: This repository also has **Outpost for T3 Code** (unofficial), which runs Claude Code and Codex on your Home Assistant machine for the T3 Code apps on your other devices instead of in a browser terminal. This add-on keeps working as it is, and you don't need to move. Outpost 0.1.2 or later can copy this add-on's Claude history and memory across, but not sign-ins. See "Outpost, another add-on in this repository" in the Documentation tab.
-
-### 🐛 Bug Fixes
-- **Broken Claude settings are no longer replaced**: If `/data/home/.claude/settings.json` wasn't valid JSON, the add-on replaced it at start with an empty file, losing the settings in it. It now leaves the file for you to fix and says so in the log; the default permission mode applies again once the file is valid. The file's permissions are also kept now, instead of being reset to 644.
 
 ## 1.10.0
 
