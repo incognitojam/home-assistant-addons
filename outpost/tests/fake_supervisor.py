@@ -22,6 +22,7 @@ Its directory (argv[1]) holds scenario.json, read on every request:
   fail_create    an error message for backup creation, or absent
   protected      report backups as protected (encrypted)
   starting_until epoch seconds until which the state is "startup"
+  states         {slug: add-on state} in the add-on list (default "started")
   refuse_posts   refuse this many backup requests as "not running" first
   job_seconds    how long a backup job runs before it is done (default 0)
   fail_job       finish jobs with this error and no backup, or absent
@@ -127,7 +128,8 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and parts == ["addons", "self", "info"]:
             return self.ok({"slug": scenario["self"], "name": "Outpost for T3 Code"})
         if method == "GET" and parts == ["addons"]:
-            return self.ok({"addons": [{"slug": s, "name": s, "state": "started"} for s in scenario["installed"]]})
+            return self.ok({"addons": [{"slug": s, "name": s, "state": scenario.get("states", {}).get(s, "started")}
+                                        for s in scenario["installed"]]})
         if method == "GET" and parts == ["backups"]:
             return self.ok({"backups": [{k: b[k] for k in ("slug", "name", "date", "type", "protected")} for b in backups]})
         if method == "GET" and len(parts) == 2 and parts[0] == "jobs":

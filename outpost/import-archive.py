@@ -19,7 +19,13 @@ file of the same name is kept, and the incoming one is saved next to it as
 The archive is untrusted: absolute names, `..`, links, devices and anything
 but regular files and directories are rejected. Nothing read from the
 archive is printed except memory file names, sanitised; the summary on
-stdout is counts, sizes and those names.
+stdout is counts (by kind: transcripts, memory files, other), sizes and
+those names.
+
+With --retention-days, it also counts the imported Claude files that Claude
+Code's transcript cleanup would delete at that retention: transcripts and
+their session folders (subagents, tool results) whose modification time,
+kept from the source, is older. Memory files are never deleted by it.
 
 Exit codes: 0 done (summary JSON on stdout), 2 the app is not in the backup,
 3 the backup is encrypted, 4 not enough free space, 1 anything else.
@@ -32,6 +38,7 @@ import os
 import stat
 import sys
 import tarfile
+import time
 
 # Where each source keeps what we import, inside the app's /data, and where
 # it goes under Outpost's home (/data/home). claude-terminal runs Claude with
@@ -64,6 +71,7 @@ DENIED_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore")
 
 # Directories whose file names may be logged.
 MEMORY_DIRS = (".claude/projects/-config/memory/", ".codex/memories/")
+CLAUDE_PROJECT = ".claude/projects/-config/"
 
 SECURETAR_MAGIC = b"SecureTar"
 GZIP_MAGIC = b"\x1f\x8b"
@@ -174,6 +182,44 @@ def transcript_prefix(path, rel, incoming_size):
     return size
 
 
+def kind_of(final):
+    """transcripts, memory or other, for the summary's counts."""
+    if final.startswith(MEMORY_DIRS):
+        return "memory"
+    if final.endswith(".jsonl"):
+        return "transcripts"
+    return "other"
+
+
+def claude_session_of(final):
+    """For a file Claude Code's transcript cleanup covers, the relative path
+    of the transcript it is dated by, else None. A session transcript in the
+    project folder is dated by itself; anything in a session's folder by
+    that session's transcript, as Claude removes the folder with it (checked
+    with Claude Code 2.1.350). The memory folder and other files at the top
+    are left alone."""
+    if not final.startswith(CLAUDE_PROJECT):
+        return None
+    parts = final[len(CLAUDE_PROJECT):].split("/")
+    if parts[0] == "memory":
+        return None
+    if len(parts) > 1:
+        return f"{CLAUDE_PROJECT}{parts[0]}.jsonl"
+    return final if parts[0].endswith(".jsonl") else None
+
+
+def transcript_mtime(home, rel, staged, outcomes):
+    """The modification time a transcript has after this import: the
+    incoming one's if it is placed, else the one already here, else None."""
+    if outcomes.get(rel) in ("new", "updated"):
+        return staged[rel]["mtime"]
+    try:
+        st = os.lstat(os.path.join(home, rel))
+    except FileNotFoundError:
+        return None
+    return st.st_mtime if stat.S_ISREG(st.st_mode) else None
+
+
 def place(home, rel, item, label, dry_run):
     """Put one file in place. Returns (outcome, final relative path)."""
     target = safe_parent(home, rel, create=not dry_run)
@@ -268,15 +314,16 @@ def read_inner(inner, allowlist, stage, home, dry_run, reserve, summary):
         finally:
             if out:
                 out.close()
-        if staged_path:
-            mtime = member.mtime
-            if isinstance(mtime, (int, float)) and 0 <= mtime <= MAX_MTIME:
-                os.utime(staged_path, (mtime, mtime))
+        mtime = member.mtime
+        if not (isinstance(mtime, (int, float)) and 0 <= mtime <= MAX_MTIME):
+            mtime = None
+        if staged_path and mtime is not None:
+            os.utime(staged_path, (mtime, mtime))
         if rel in staged and staged[rel]["staged"]:
             # A repeated name: the later copy wins, as when tar extracts.
             os.unlink(staged[rel]["staged"])
         staged[rel] = {
-            "staged": staged_path, "hash": h.hexdigest(), "size": seen,
+            "staged": staged_path, "hash": h.hexdigest(), "size": seen, "mtime": mtime,
             "prefix": (prefix_len, prefix_hash.hexdigest()) if prefix_hash else None,
         }
     return staged
@@ -288,7 +335,10 @@ def run(args):
     summary = {
         "files": 0, "bytes": 0, "new": 0, "identical": 0, "updated": 0, "renamed": 0,
         "blocked": 0, "rejected": 0, "withheld": 0, "withheld_names": [], "memory": [], "renamed_memory": [],
+        "kinds": {"transcripts": 0, "memory": 0, "other": 0}, "expiring": 0,
     }
+    # Imported files older than this are deleted by Claude Code's cleanup.
+    cutoff = time.time() - args.retention_days * 86400 if args.retention_days > 0 else None
     wanted = {f"{args.app}.tar.gz": "gz", f"{args.app}.tar": ""}
     outer = tarfile.open(fileobj=sys.stdin.buffer, mode="r|")
     staged = None
@@ -320,18 +370,37 @@ def run(args):
         raise Fail(1, "the backup is incomplete")
 
     summary["withheld_names"].sort()
+    outcomes = {}
+    placed = []
     for rel in sorted(staged):
         item = staged[rel]
         outcome, final = place(home, rel, item, args.label, args.dry_run)
+        outcomes[rel] = outcome
         summary[outcome] += 1
         summary["files"] += 1
         if outcome in ("new", "updated", "renamed"):
             summary["bytes"] += item["size"]
+            summary["kinds"][kind_of(final)] += 1
+            placed.append((final, item))
             if final.startswith(MEMORY_DIRS):
-                name = printable(final.rsplit("/", 1)[-1])
+                # Whole names (a file name is at most 255 bytes): the log
+                # wraps the list between names, never inside one.
+                name = printable(final.rsplit("/", 1)[-1], limit=300)
                 summary["memory"].append(name)
                 if outcome == "renamed":
                     summary["renamed_memory"].append(name)
+    if cutoff is not None:
+        for final, item in placed:
+            session = claude_session_of(final)
+            if session is None:
+                continue
+            dated = transcript_mtime(home, session, staged, outcomes)
+            # A session folder without a transcript goes by its own files'
+            # dates (approximately what Claude does with such leftovers).
+            if dated is None:
+                dated = item["mtime"]
+            if dated is not None and dated < cutoff:
+                summary["expiring"] += 1
     print(json.dumps(summary))
 
 
@@ -344,6 +413,8 @@ def main():
     parser.add_argument("--stage", required=True)
     parser.add_argument("--reserve", type=int, default=256 * 1024 * 1024)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--retention-days", type=int, default=0,
+                        help="Claude Code's cleanupPeriodDays in force; 0 when unknown or paused")
     args = parser.parse_args()
     try:
         run(args)

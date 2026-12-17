@@ -13,7 +13,8 @@
 set -euo pipefail
 
 : "${IMAGE:?Set IMAGE to the image to test}"
-# The image the real-securetar backups are built in.
+# The real-securetar backups are built with the host's Python and pip when it
+# has them (GitHub's runners do), else in this image, pulled from Docker Hub.
 PYTHON_IMAGE="${PYTHON_IMAGE:-python:3.13-slim}"
 SECURETAR_VERSION="${SECURETAR_VERSION:-2026.10.0}"
 
@@ -165,11 +166,28 @@ backup malicious.tar "${claude_slug}" malicious
 backup encrypted.tar "${claude_slug}" encrypted
 backup corrupt.tar "${codex_slug}" corrupt
 # The same backups written by the real securetar, as the Supervisor does.
-docker run --rm --volume "${work}:/work" --volume "${here}:/tests:ro" --entrypoint sh "${PYTHON_IMAGE}" -c "
-    pip install --quiet --disable-pip-version-check --root-user-action=ignore --only-binary :all: securetar==${SECURETAR_VERSION} \
-    && python3 -I /tests/make_backup_securetar.py /work/claude-securetar.tar ${claude_slug} claude \
-    && python3 -I /tests/make_backup_securetar.py /work/codex-securetar.tar ${codex_slug} codex
-" || fail "could not build backups with securetar ${SECURETAR_VERSION}"
+securetar_on_host() {
+    local lib="${work}/securetar-lib"
+    python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null || return 1
+    python3 -m pip --version >/dev/null 2>&1 || return 1
+    # --target installs beside the system Python, not into it.
+    python3 -m pip install --quiet --disable-pip-version-check --only-binary :all: --target "${lib}" \
+        "securetar==${SECURETAR_VERSION}" >/dev/null 2>&1 \
+        || python3 -m pip install --quiet --disable-pip-version-check --break-system-packages --only-binary :all: \
+            --target "${lib}" "securetar==${SECURETAR_VERSION}" >/dev/null 2>&1 \
+        || return 1
+    PYTHONPATH="${lib}" python3 -s "${here}/make_backup_securetar.py" "${work}/claude-securetar.tar" "${claude_slug}" claude \
+        && PYTHONPATH="${lib}" python3 -s "${here}/make_backup_securetar.py" "${work}/codex-securetar.tar" "${codex_slug}" codex
+}
+if securetar_on_host; then
+    echo "note: built the securetar backups with the host's Python"
+else
+    docker run --rm --volume "${work}:/work" --volume "${here}:/tests:ro" --entrypoint sh "${PYTHON_IMAGE}" -c "
+        pip install --quiet --disable-pip-version-check --root-user-action=ignore --only-binary :all: securetar==${SECURETAR_VERSION} \
+        && python3 -I /tests/make_backup_securetar.py /work/claude-securetar.tar ${claude_slug} claude \
+        && python3 -I /tests/make_backup_securetar.py /work/codex-securetar.tar ${codex_slug} codex
+    " || fail "could not build backups with securetar ${SECURETAR_VERSION}"
+fi
 echo '[]' | put backups.json
 scenario
 
@@ -199,8 +217,8 @@ pass "absent sources are reported, and another repository's add-on is left alone
 scenario
 before="$(tree_sum)"
 run_import --dry-run || fail "the dry run failed: $(cat "${work}/out")"
-out_has "${claude_slug}: would import 6 new file(s), 0 updated and 0 copie(s)"
-out_has "${codex_slug}: would import 5 new file(s), 0 updated and 0 copie(s)"
+out_has "${claude_slug}: would import 6 new file(s), 0 updated and 0 saved alongside"
+out_has "${codex_slug}: would import 5 new file(s), 0 updated and 0 saved alongside"
 [[ "$(tree_sum)" == "${before}" ]] || fail "the dry run changed files"
 [[ "$(creates)" == "2" ]] || fail "expected 2 backups for the dry run, got $(creates)"
 no_leftovers
@@ -219,14 +237,22 @@ jq -e -s 'all(.auth)' "${work}/requests.jsonl" >/dev/null || fail "a request lac
 pass "the backup request is for one add-on, unencrypted, local, in the background, and authenticated"
 
 # 3. Import both, from backups written by the real securetar.
-scenario '.archives[$claude] = "claude-securetar.tar" | .archives[$codex] = "codex-securetar.tar" | .job_seconds = 3'
+scenario '.archives[$claude] = "claude-securetar.tar" | .archives[$codex] = "codex-securetar.tar" | .job_seconds = 3
+    | .states[$codex] = "stopped"'
 run_import || fail "the import failed: $(cat "${work}/out")"
-out_has "${claude_slug}: imported 6 new file(s), 0 updated and 0 copie(s)"
-out_has "${codex_slug}: imported 5 new file(s), 0 updated and 0 copie(s)"
+out_has "${claude_slug}: imported 6 new file(s), 0 updated and 0 saved alongside"
+out_has "${codex_slug}: imported 5 new file(s), 0 updated and 0 saved alongside"
 out_has "${claude_slug}: memory files: MEMORY.md, lights.md, token-rotation.md"
 out_has "${codex_slug}: memory files: MEMORY.md, memory_summary.md, 2026-11-01.md"
-out_has "${claude_slug}: left out 7 file(s) whose names look like sign-ins, keys or settings: .env.local, Auth.json, auth.json.bak, credentials.json, id_rsa, server.PEM, settings.local.json"
+out_has "${claude_slug}: left out 7 file(s) whose names look like sign-ins, keys or settings:"
+out_has "${claude_slug}:   .env.local, Auth.json, auth.json.bak, credentials.json, id_rsa, server.PEM, settings.local.json"
+out_has "${claude_slug}: by kind: 2 transcript(s), 3 memory file(s), 1 other (subagent and tool results)"
+out_has "${codex_slug}: by kind: 2 transcript(s), 3 memory file(s), 0 other"
+out_has "${claude_slug} is running and keeps running."
+out_has "${codex_slug} is stopped and stays stopped."
+out_has "deleted the temporary backup of ${claude_slug}"
 out_has "Signing in is not carried over"
+grep -qF $'\x1b[' "${work}/raw" && fail "a run whose output is not a terminal printed colour codes"
 expected="$(cat <<'EOF'
 .claude/projects/-config/0b2f9c1e-1111-4222-8333-944455556666.jsonl
 .claude/projects/-config/0b2f9c1e-1111-4222-8333-944455556666/subagents/agent-a1.jsonl
@@ -261,8 +287,8 @@ for leak in "${transcript}" "${secret}" "${token}"; do
     grep -qF -e "${leak}" "${work}/raw" && fail "the output contains ${leak}"
 done
 no_leftovers
-jq -e '.claude_terminal.files == 6 and .codex_terminal.files == 5' \
-    <<< "$(in_addon 'cat /data/outpost/imports.json')" >/dev/null || fail "the import was not recorded"
+jq -e '.claude_terminal.first.files == 6 and .claude_terminal.latest.new == 6 and .codex_terminal.first.new == 5' \
+    <<< "$(in_addon 'cat /data/outpost/imports.json')" >/dev/null || fail "the import was not recorded: $(in_addon 'cat /data/outpost/imports.json')"
 pass "the output holds no contents or tokens, and backups, staging and pending files are gone"
 
 # 4. A second run changes nothing; the backups in the test's own layout read
@@ -270,25 +296,54 @@ pass "the output holds no contents or tokens, and backups, staging and pending f
 scenario
 before="$(tree_sum)"
 run_import || fail "the second run failed: $(cat "${work}/out")"
-out_has "${claude_slug}: imported 0 new file(s), 0 updated and 0 copie(s), 0B; 6 were already here"
-out_has "${codex_slug}: imported 0 new file(s), 0 updated and 0 copie(s), 0B; 5 were already here"
+out_has "${claude_slug}: imported 0 new file(s), 0 updated and 0 saved alongside, 0B; 6 were already here"
+out_has "${codex_slug}: imported 0 new file(s), 0 updated and 0 saved alongside, 0B; 5 were already here"
 [[ "$(tree_sum)" == "${before}" ]] || fail "the second run changed files"
+out_has "deleted the temporary backup of ${claude_slug}"
+out_has "deleted the temporary backup of ${codex_slug}"
 no_leftovers
-pass "a second run is a no-op"
+record="$(in_addon 'cat /data/outpost/imports.json')"
+jq -e '.claude_terminal.first.new == 6 and .claude_terminal.latest.new == 0 and .claude_terminal.latest.identical == 6
+    and .claude_terminal.first.at <= .claude_terminal.latest.at' <<< "${record}" >/dev/null \
+    || fail "a no-op run replaced the record of the import: ${record}"
+pass "a second run is a no-op, says its backup was deleted, and keeps the record of the first import"
+
+# Recovery after Claude's cleanup deleted imported files: a manual run for one
+# source looks again although imports.json records it as done, and copies
+# back only what is missing.
+in_addon "rm /data/home/${session} /data/home/.claude/projects/-config/memory/lights.md"
+run_import --only claude || fail "the recovery run failed: $(cat "${work}/out")"
+out_has "${claude_slug}: imported 2 new file(s), 0 updated and 0 saved alongside"
+out_has "${claude_slug}: memory files: lights.md"
+[[ "$(tree_sum)" == "${before}" ]] || fail "the recovery run did not restore the deleted files exactly"
+record="$(in_addon 'cat /data/outpost/imports.json')"
+jq -e '.claude_terminal.first.new == 6 and .claude_terminal.latest.new == 2' <<< "${record}" >/dev/null \
+    || fail "the recovery run was not recorded as latest: ${record}"
+pass "outpost-import --only claude copies back imported files that are missing, though the source is recorded as done"
+
+# A 0.1.1 record (one flat run) becomes both the first import and the latest.
+in_addon 'jq -n "{claude_terminal: {at: \"2026-11-01T00:00:00Z\", files: 6, new: 6, updated: 0, renamed: 0}}" > /data/outpost/imports.json'
+run_import --only claude || fail "the run over an old record failed"
+record="$(in_addon 'cat /data/outpost/imports.json')"
+jq -e '.claude_terminal.first.at == "2026-11-01T00:00:00Z" and .claude_terminal.first.new == 6
+    and .claude_terminal.latest.new == 0 and (.claude_terminal | has("at") | not)' <<< "${record}" >/dev/null \
+    || fail "a 0.1.1 record was not kept as the first import: ${record}"
+pass "a 0.1.1 record is kept as the first import"
 
 # 5. Outpost's own MEMORY.md differs: it is kept, and the incoming one is
 # saved alongside. Running again adds nothing.
 in_addon 'printf "Outpost memory\n" > /data/home/.claude/projects/-config/memory/MEMORY.md'
 run_import --only claude || fail "the clash run failed: $(cat "${work}/out")"
-out_has "${claude_slug}: imported 0 new file(s), 0 updated and 1 copie(s)"
-out_has "saved alongside, not merged: MEMORY.md.from-claude_terminal"
+out_has "${claude_slug}: imported 0 new file(s), 0 updated and 1 saved alongside"
+out_has "memory files that clashed with Outpost's own were saved alongside, not merged. Ask the agent to merge them:"
+out_has "${claude_slug}:   MEMORY.md.from-claude_terminal"
 in_addon 'grep -qx "Outpost memory" /data/home/.claude/projects/-config/memory/MEMORY.md' \
     || fail "Outpost's MEMORY.md was overwritten"
 in_addon 'grep -qF "living room scenes" /data/home/.claude/projects/-config/memory/MEMORY.md.from-claude_terminal' \
     || fail "the incoming MEMORY.md was not saved alongside"
 before="$(tree_sum)"
 run_import --only claude || fail "the repeated clash run failed"
-out_has "${claude_slug}: imported 0 new file(s), 0 updated and 0 copie(s)"
+out_has "${claude_slug}: imported 0 new file(s), 0 updated and 0 saved alongside"
 [[ "$(tree_sum)" == "${before}" ]] || fail "a repeated clash run changed files"
 pass "a clashing file is kept and the incoming one saved with a suffix, once"
 
@@ -297,7 +352,7 @@ pass "a clashing file is kept and the incoming one saved with a suffix, once"
 # updated; the suffixed MEMORY.md copy is replaced, not numbered.
 scenario '.archives[$claude] = "claude-v2.tar"'
 run_import --only claude || fail "the continued-session run failed: $(cat "${work}/out")"
-out_has "${claude_slug}: imported 0 new file(s), 1 updated and 1 copie(s)"
+out_has "${claude_slug}: imported 0 new file(s), 1 updated and 1 saved alongside"
 out_has "1 transcript(s) here were the start of a longer one"
 in_addon "grep -qF 'continued' /data/home/${session}" || fail "the continued transcript was not updated"
 in_addon 'grep -qF "Heating" /data/home/.claude/projects/-config/memory/MEMORY.md.from-claude_terminal' \
@@ -306,11 +361,11 @@ in_addon 'grep -qx "Outpost memory" /data/home/.claude/projects/-config/memory/M
     || fail "Outpost's MEMORY.md was overwritten by a later import"
 before="$(tree_sum)"
 run_import --only claude || fail "the repeated continued-session run failed"
-out_has "${claude_slug}: imported 0 new file(s), 0 updated and 0 copie(s)"
+out_has "${claude_slug}: imported 0 new file(s), 0 updated and 0 saved alongside"
 [[ "$(tree_sum)" == "${before}" ]] || fail "a repeated continued-session run changed files"
 scenario '.archives[$claude] = "claude-v3.tar"'
 run_import --only claude || fail "the third run failed"
-out_has "${claude_slug}: imported 0 new file(s), 0 updated and 1 copie(s)"
+out_has "${claude_slug}: imported 0 new file(s), 0 updated and 1 saved alongside"
 in_addon 'grep -qF "Alarm" /data/home/.claude/projects/-config/memory/MEMORY.md.from-claude_terminal' \
     || fail "the suffixed copy was not replaced again"
 in_addon 'test -z "$(find /data/home/.claude -name "*.from-claude_terminal-*")"' || fail "numbered copies were made"
@@ -318,10 +373,37 @@ in_addon 'test -z "$(find /data/home/.claude -name "*.from-claude_terminal-*")"'
 # prefix, so it is kept and the incoming one goes alongside.
 in_addon "printf '{\"type\":\"user\",\"message\":\"in Outpost\"}\n' >> /data/home/${session}"
 run_import --only claude || fail "the diverged-session run failed"
-out_has "${claude_slug}: imported 0 new file(s), 0 updated and 1 copie(s)"
+out_has "${claude_slug}: imported 0 new file(s), 0 updated and 1 saved alongside"
 in_addon "grep -qF 'in Outpost' /data/home/${session} && grep -qF 'continued' /data/home/${session}.from-claude_terminal" \
     || fail "a diverged transcript was not kept with the incoming one alongside"
 pass "a continued session is updated, one suffixed copy per source is kept current, and a diverged one is kept"
+
+# Imported transcripts older than the retention in force are counted and
+# the summary says Claude will delete them. The test backups' files are a
+# day old, so a hand-set retention of 1 day applies to the session's three.
+in_addon 'rm -rf /data/home/.claude/projects/-config && printf "{\"cleanupPeriodDays\": 1}\n" > /data/home/.claude/settings.json'
+run_import --only claude --dry-run || fail "the short-retention dry run failed: $(cat "${work}/out")"
+out_has "3 of the files it would import are older than the 1-day history retention in force (cleanupPeriodDays in /data/home/.claude/settings.json), so Claude Code would delete them the next time it starts"
+run_import --only claude || fail "the short-retention run failed: $(cat "${work}/out")"
+out_has "3 of the imported files are older than the 1-day history retention in force (cleanupPeriodDays in /data/home/.claude/settings.json), so Claude Code deletes them the next time it starts"
+# A session folder goes with its transcript: with the transcript here newer
+# than the retention, the old files coming into its folder are not counted.
+session_dir="/data/home/${session%.jsonl}"
+in_addon "touch /data/home/${session} && rm -rf ${session_dir}"
+run_import --only claude || fail "the session-folder run failed: $(cat "${work}/out")"
+out_has "${claude_slug}: imported 2 new file(s)"
+grep -qF "older than the" "${work}/out" && fail "a session folder was dated by its own files, not its recent transcript: $(cat "${work}/out")"
+# An integer-valued literal that Claude Code accepts (1.0) is read as 1, and
+# doesn't break the import.
+in_addon 'rm -rf /data/home/.claude/projects/-config && printf "{\"cleanupPeriodDays\": 1.0}\n" > /data/home/.claude/settings.json'
+run_import --only claude || fail "the run with cleanupPeriodDays 1.0 failed: $(cat "${work}/out")"
+out_has "3 of the imported files are older than the 1-day history retention in force"
+# With a long retention, nothing that is imported is counted.
+in_addon 'rm -rf /data/home/.claude/projects/-config && printf "{\"cleanupPeriodDays\": 999999}\n" > /data/home/.claude/settings.json'
+run_import --only claude || fail "the long-retention run failed"
+out_has "${claude_slug}: imported 6 new file(s)"
+grep -qF "older than the" "${work}/out" && fail "files were reported as expiring with a long retention: $(cat "${work}/out")"
+pass "the summary counts imported transcripts older than the retention in force, dating session folders by their transcript"
 
 # 6. A malicious archive: links, devices and escaping paths are refused;
 # awkward names and times don't break the import or the log.

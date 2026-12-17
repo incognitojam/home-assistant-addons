@@ -1,7 +1,7 @@
 ---
 name: "Outpost for T3 Code"
 description: "Runs a T3 Code server so Claude Code and Codex can work on your Home Assistant configuration. Unofficial: not affiliated with, endorsed by or maintained by T3 Tools, Inc."
-version: "0.1.1"
+version: "0.1.2"
 image: "ghcr.io/incognitojam/{arch}-outpost"
 slug: "outpost"
 init: false
@@ -33,6 +33,11 @@ ports:
 # its type (for example to `email`, or with a length range) unless every value
 # a user could have saved still passes.
 #
+# claude_history_retention_days becomes Claude Code's cleanupPeriodDays. Claude
+# Code takes a whole number of at least 1 (0 is rejected now and meant "write
+# no transcripts" in some earlier versions), so the range starts at 1; values
+# up to 999999 (about 2700 years) were tested.
+#
 # environment_name has no length range in the schema for the same reason;
 # run.sh trims it and falls back to "Home Assistant" for unusable values.
 options:
@@ -41,12 +46,14 @@ options:
   lan_access: false
   claude_code_oauth_token: ""
   import_terminal_addons: false
+  claude_history_retention_days: 999999
 schema:
   environment_name: str
   t3_connect_email: str
   lan_access: bool
   claude_code_oauth_token: password
   import_terminal_addons: bool
+  claude_history_retention_days: int(1,999999)
 
 map:
   - type: homeassistant_config

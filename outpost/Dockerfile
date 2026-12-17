@@ -86,8 +86,9 @@ COPY run.sh /run.sh
 COPY home-assistant-context.md /opt/home-assistant-context.md
 COPY outpost-import.sh /usr/local/bin/outpost-import
 COPY import-archive.py /opt/outpost/import-archive.py
+COPY claude-retention.sh /opt/outpost/claude-retention.sh
 RUN chmod a+x /usr/local/bin/t3 /run.sh /usr/local/bin/outpost-import \
-    && chmod 644 /opt/home-assistant-context.md /opt/outpost/import-archive.py
+    && chmod 644 /opt/home-assistant-context.md /opt/outpost/import-archive.py /opt/outpost/claude-retention.sh
 
 WORKDIR /config
 

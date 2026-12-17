@@ -39,7 +39,14 @@ readonly STATE_DIR=/data/outpost
 readonly RECORD="${STATE_DIR}/imports.json"
 readonly PENDING="${STATE_DIR}/import-pending.json"
 readonly HOME_DIR=/data/home
+# Outpost's Claude settings are under this home, also when the command is
+# run from a shell with another HOME.
+export HOME="$HOME_DIR"
+RETENTION_FROM=""
 readonly ARCHIVE_READER=/opt/outpost/import-archive.py
+# Which transcript retention Claude Code applies (claude_retention_in_force).
+# shellcheck source=claude-retention.sh
+. /opt/outpost/claude-retention.sh
 # Temporary backups are named "outpost-import-tmp-<source>-<12 hex digits>".
 # The sweep deletes only names that match this exactly.
 readonly BACKUP_PREFIX="outpost-import-tmp-"
@@ -87,10 +94,32 @@ done
 
 log_prefix="Import"
 [ "$DRY_RUN" = "true" ] && log_prefix="Import (dry run)"
-info() { bashio::log.info "${log_prefix}: $*"; }
-warn() { bashio::log.warning "${log_prefix}: $*"; }
-error() { bashio::log.error "${log_prefix}: $*"; }
-debug() { bashio::log.debug "${log_prefix}: $*"; }
+# bashio colours every line. Keep that for the add-on's log (the startup and
+# sweep runs, which Home Assistant's log viewer shows in colour like the rest
+# of it) and a terminal; a run whose output is captured, such as an agent's
+# command, gets plain lines in the same format.
+# The background sweeps a plain run starts write into the same captured
+# output, so they inherit the choice.
+PLAIN_LOG=false
+if [ "${OUTPOST_IMPORT_PLAIN:-}" = "1" ] || { [ "$MODE" = "import" ] && [ ! -t 1 ]; }; then
+    PLAIN_LOG=true
+    export OUTPOST_IMPORT_PLAIN=1
+fi
+plain() {
+    printf '[%s] %s: %s\n' "$(date +%T)" "$1" "$2"
+}
+info() {
+    if [ "$PLAIN_LOG" = "true" ]; then plain INFO "${log_prefix}: $*"; else bashio::log.info "${log_prefix}: $*"; fi
+}
+warn() {
+    if [ "$PLAIN_LOG" = "true" ]; then plain WARNING "${log_prefix}: $*"; else bashio::log.warning "${log_prefix}: $*"; fi
+}
+error() {
+    if [ "$PLAIN_LOG" = "true" ]; then plain ERROR "${log_prefix}: $*"; else bashio::log.error "${log_prefix}: $*"; fi
+}
+debug() {
+    [ "$PLAIN_LOG" = "true" ] || bashio::log.debug "${log_prefix}: $*"
+}
 
 # Text from outside (the Supervisor's messages, the archive reader's errors)
 # made safe for bashio's log, which interprets backslashes: control
@@ -281,11 +310,26 @@ sweep_until_settled() {
     done
 }
 
+# imports.json keeps, per source, the latest run ("latest") and the first
+# run that copied anything ("first"), so a later run that finds nothing new
+# doesn't hide what the import brought over. A 0.1.1 record (one flat run)
+# becomes both, when it copied anything.
 record_import() {
     local source="$1" summary="$2"
     [ "$DRY_RUN" = "true" ] && return 0
-    update_json "$RECORD" '.[$source] = ({at: $at} + $summary)' \
-        --arg source "$source" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson summary "$summary" || true
+    record_run "$source" "$(jq -c --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{at: $at} + .' <<< "$summary")"
+}
+
+record_run() {
+    update_json "$RECORD" '
+        def copied: ((.new // 0) + (.updated // 0) + (.renamed // 0)) > 0;
+        (.[$source] // {}) as $old
+        | (if ($old | has("latest")) then $old
+           elif ($old | has("at")) then {latest: $old} + (if ($old | copied) then {first: $old} else {} end)
+           else {} end) as $old
+        | .[$source] = ($old + {latest: $run}
+            + (if ($old | has("first")) or ($run | copied | not) then {} else {first: $run} end))' \
+        --arg source "$1" --argjson run "$2" || true
 }
 
 human_size() {
@@ -315,7 +359,7 @@ wait_until_running() {
 # Import from one source add-on. Runs in a subshell, so its EXIT trap deletes
 # the backup and the staging directory however it ends.
 import_one() (
-    local kind="$1" slug="$2" short="$3"
+    local kind="$1" slug="$2" short="$3" source_state="$4"
     local name stage="" errfile="" job="" backup="" finished=false signaled=false uncertain=false
     local backup_info protected size status summary deadline
     name="${BACKUP_PREFIX}${short}-$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')"
@@ -360,7 +404,7 @@ import_one() (
             error "Home Assistant has not finished starting, so the Supervisor makes no backups yet; nothing was imported from ${slug}"
             exit 1
         fi
-        info "asking the Supervisor for a partial backup of ${slug} only (unencrypted, local storage). The add-on keeps running; this can take a few minutes"
+        info "asking the Supervisor for a partial backup of ${slug} only (unencrypted, local storage). $(state_note "$source_state") This can take a few minutes"
         # Recorded before the request, so the sweep can find it whatever
         # happens next.
         pending_set "$name"
@@ -431,6 +475,11 @@ import_one() (
     local reader_args=(--kind "$kind" --app "$slug" --label "$short" --home "$HOME_DIR"
         --stage "$stage" --reserve "$RESERVE_BYTES")
     [ "$DRY_RUN" = "true" ] && reader_args+=(--dry-run)
+    # Only a plain whole number reaches the reader: working out the retention
+    # must never fail the import.
+    if [ "$kind" = "claude" ] && [[ "$CLAUDE_RETENTION_DAYS" =~ ^[1-9][0-9]{0,15}$ ]]; then
+        reader_args+=(--retention-days "$CLAUDE_RETENTION_DAYS")
+    fi
 
     status=0
     summary=$(curl -sS -f -m "$BACKUP_WAIT" -H @- "${SUPERVISOR}/backups/${backup}/download" \
@@ -449,8 +498,28 @@ import_one() (
     record_import "$short" "$summary"
 )
 
+# Print words, sanitised one by one, as lines of at most about 150
+# characters after the prefix $1, never splitting a name.
+wrap_names() {
+    local prefix="$1" line="" name
+    shift
+    for name in "$@"; do
+        # Sanitised like other outside text, but not shortened.
+        name=$(printf '%s' "$name" | tr -d '\000-\037\177' | tr '\\' '?')
+        if [ -n "$line" ] && [ $((${#line} + ${#name} + 2)) -gt 150 ]; then
+            info "${prefix}${line},"
+            line=""
+        fi
+        line="${line:+${line}, }${name}"
+    done
+    [ -n "$line" ] && info "${prefix}${line}"
+    return 0
+}
+
 report() {
-    local slug="$1" summary="$2" files new identical updated renamed blocked rejected withheld bytes memory renamed_memory
+    local slug="$1" summary="$2" files new identical updated renamed blocked rejected withheld bytes
+    local transcripts memory_count other expiring
+    local -a memory renamed_memory withheld_names
     files=$(jq -r .files <<< "$summary")
     new=$(jq -r .new <<< "$summary")
     identical=$(jq -r .identical <<< "$summary")
@@ -460,16 +529,24 @@ report() {
     rejected=$(jq -r .rejected <<< "$summary")
     withheld=$(jq -r .withheld <<< "$summary")
     bytes=$(jq -r .bytes <<< "$summary")
-    # The reader already sanitised these; sanitise again in case.
-    memory=$(sanitize "$(jq -r '.memory | join(", ")' <<< "$summary")")
-    renamed_memory=$(sanitize "$(jq -r '.renamed_memory | join(", ")' <<< "$summary")")
+    transcripts=$(jq -r '.kinds.transcripts // 0' <<< "$summary")
+    memory_count=$(jq -r '.kinds.memory // 0' <<< "$summary")
+    other=$(jq -r '.kinds.other // 0' <<< "$summary")
+    expiring=$(jq -r '.expiring // 0' <<< "$summary")
+    # The reader already sanitised these; wrap_names sanitises again.
+    mapfile -t memory < <(jq -r '.memory[]' <<< "$summary")
+    mapfile -t renamed_memory < <(jq -r '.renamed_memory[]' <<< "$summary")
+    mapfile -t withheld_names < <(jq -r '.withheld_names[]' <<< "$summary")
 
     local suffix=".from-${slug#*_}" verb="imported" were="were"
     [ "$DRY_RUN" = "true" ] && verb="would import" && were="would be"
     if [ "$files" -eq 0 ]; then
         info "${slug}: nothing to import (no session history or memory for /config)"
     else
-        info "${slug}: ${verb} ${new} new file(s), ${updated} updated and ${renamed} copie(s), $(human_size "$bytes"); ${identical} ${were} already here"
+        info "${slug}: ${verb} ${new} new file(s), ${updated} updated and ${renamed} saved alongside, $(human_size "$bytes"); ${identical} ${were} already here"
+        if [ $((new + updated + renamed)) -gt 0 ]; then
+            info "${slug}: by kind: ${transcripts} transcript(s), ${memory_count} memory file(s), ${other} other (subagent and tool results)"
+        fi
     fi
     if [ "$updated" -gt 0 ]; then
         info "${slug}: ${updated} transcript(s) here ${were} the start of a longer one from ${slug} and ${were} replaced by it"
@@ -477,16 +554,34 @@ report() {
     if [ "$renamed" -gt 0 ]; then
         info "${slug}: ${renamed} file(s) ${were} saved next to a different file of the same name, with the suffix ${suffix}"
     fi
-    [ -n "$memory" ] && info "${slug}: memory files: ${memory}"
-    if [ -n "$renamed_memory" ]; then
-        warn "${slug}: memory files that clashed with Outpost's own were saved alongside, not merged: ${renamed_memory}. Ask the agent to merge them"
+    [ "${#memory[@]}" -gt 0 ] && wrap_names "${slug}: memory files: " "${memory[@]}"
+    if [ "${#renamed_memory[@]}" -gt 0 ]; then
+        warn "${slug}: memory files that clashed with Outpost's own were saved alongside, not merged. Ask the agent to merge them:"
+        wrap_names "${slug}:   " "${renamed_memory[@]}"
+    fi
+    if [ "$expiring" -gt 0 ]; then
+        local which="imported files" will="Claude Code deletes them the next time it starts"
+        [ "$DRY_RUN" = "true" ] && which="files it would import" && will="Claude Code would delete them the next time it starts"
+        warn "${slug}: ${expiring} of the ${which} are older than the ${CLAUDE_RETENTION_DAYS}-day history retention in force (${RETENTION_FROM}), so ${will}. To keep them, raise claude_history_retention_days (or remove that cleanupPeriodDays), restart Outpost and run outpost-import --only claude again"
     fi
     [ "$blocked" -gt 0 ] && warn "${slug}: ${blocked} file(s) could not be placed (a link or folder is in the way)"
     [ "$rejected" -gt 0 ] && warn "${slug}: ignored ${rejected} unsafe archive entr(y/ies) (links, devices or paths leaving the folder)"
     if [ "$withheld" -gt 0 ]; then
-        info "${slug}: left out ${withheld} file(s) whose names look like sign-ins, keys or settings: $(sanitize "$(jq -r '.withheld_names | join(", ")' <<< "$summary")")"
+        info "${slug}: left out ${withheld} file(s) whose names look like sign-ins, keys or settings:"
+        wrap_names "${slug}:   " "${withheld_names[@]}"
     fi
     return 0
+}
+
+# What happens to the source add-on while it is backed up, from its state in
+# the Supervisor's add-on list. The terminal add-ons are backed up hot, so
+# the Supervisor neither stops nor starts them.
+state_note() {
+    case "$1" in
+        started) echo "${slug} is running and keeps running." ;;
+        stopped) echo "${slug} is stopped and stays stopped." ;;
+        *) echo "The Supervisor doesn't stop or start ${slug} for it." ;;
+    esac
 }
 
 # Records whose backups may still appear: hand them to a background sweep,
@@ -529,7 +624,7 @@ main() {
         [ -n "$ONLY" ] && [ "$ONLY" != "$kind" ] && continue
         short="${kind}_terminal"
         if [ "$MODE" = "startup" ] && jq -e --arg s "$short" 'has($s)' "$RECORD" >/dev/null 2>&1; then
-            debug "${short}: already handled on $(jq -r --arg s "$short" '.[$s].at' "$RECORD"); run outpost-import to look again"
+            debug "${short}: already handled on $(jq -r --arg s "$short" '.[$s] | (.latest.at // .at)' "$RECORD"); run outpost-import to look again"
             continue
         fi
         todo+=("$kind")
@@ -563,12 +658,22 @@ main() {
         slug="${prefix}_${short}"
         if ! jq -e --arg slug "$slug" '[.addons[]?.slug] | index($slug)' <<< "$installed" >/dev/null; then
             info "${short}: not installed from this repository, nothing to import"
-            [ "$DRY_RUN" = "true" ] || update_json "$RECORD" '.[$source] = {at: $at, absent: true}' \
-                --arg source "$short" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" || true
+            [ "$DRY_RUN" = "true" ] || record_run "$short" "$(jq -nc --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{at: $at, absent: true}')"
             continue
         fi
         any=true
-        import_one "$kind" "$slug" "$short" || failed=true
+        if [ "$kind" = "claude" ]; then
+            # The retention the imported transcripts meet. Outpost's start
+            # applies claude_history_retention_days before this runs.
+            claude_retention_in_force || CLAUDE_RETENTION_DAYS=""
+            case "$CLAUDE_RETENTION_SOURCE" in
+                default) RETENTION_FROM="Claude Code's default" ;;
+                *) RETENTION_FROM="cleanupPeriodDays in ${CLAUDE_RETENTION_SOURCE}" ;;
+            esac
+        fi
+        import_one "$kind" "$slug" "$short" \
+            "$(jq -r --arg slug "$slug" '[.addons[]? | select(.slug == $slug) | .state][0] // empty' <<< "$installed")" \
+            || failed=true
     done
 
     if [ "$failed" = "true" ]; then

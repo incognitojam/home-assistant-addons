@@ -366,7 +366,9 @@ state="$(docker exec "${run_id}-e" bash -c '
     echo
     jq -r ".defaultRuntimeMode // \"unset\"" /data/t3/userdata/settings.json
 ')"
-[[ "${state}" == $'0\nconnect.json names.json options-seen.json runtime-mode-set \nauto' ]] \
+# claude-retention.json is the add-on's own record of the Claude history
+# retention it applied, written at every start.
+[[ "${state}" == $'0\nclaude-retention.json connect.json names.json options-seen.json runtime-mode-set \nauto' ]] \
     || fail "unexpected state after migration: ${state}"
 grep -qF -e 'claude_code_oauth_token was set at the last start and is empty now' <<< "${logs}" \
     || fail "the moved options-seen.json was not honoured"

@@ -34,12 +34,15 @@ configuration:
   import_terminal_addons:
     name: Import from the terminal add-ons
     description: >-
-      On start, copy Claude Code's /config session history and memory, and
-      Codex's sessions and memories, from this repository's Claude Code and
-      Codex terminal add-ons, once per add-on. Sign-ins are not copied. The
-      add-on makes a temporary backup of each, which briefly holds the old
-      add-on's sign-ins unencrypted, reads only those files and deletes it.
-      Files already here are kept. To import again later, run outpost-import.
+      On start, copy Claude Code's and Codex's history and memory from this
+      repository's terminal add-ons, once each, through a temporary backup
+      that briefly holds their sign-ins unencrypted. See the documentation.
+  claude_history_retention_days:
+    name: Claude history retention (days)
+    description: >-
+      Claude Code deletes session transcripts older than this when it starts.
+      The default, 999999, keeps them effectively forever. A cleanupPeriodDays
+      you set yourself in Claude's settings takes precedence.
 network:
   3773/tcp: >-
     T3 Code server, plain HTTP. Answers only when the LAN access option is
