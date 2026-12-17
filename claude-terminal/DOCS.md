@@ -98,7 +98,7 @@ The add-on writes Claude's Home Assistant context to `/data/home/.claude/rules/h
 
 ## Outpost, another add-on in this repository
 
-This repository also has **Outpost for T3 Code**, an unofficial add-on that runs a [T3 Code](https://github.com/pingdotgg/t3code) server on your Home Assistant machine. With it, you use Claude Code and Codex on your configuration from the T3 Code apps on your computer or phone instead of from this browser terminal. Nobody has to move: this add-on keeps working as it is.
+This repository also has **Outpost for T3 Code**, an unofficial add-on that runs a [T3 Code](https://github.com/pingdotgg/t3code) server on your Home Assistant machine. With it, you use Claude Code and Codex on your configuration from the T3 Code apps on your computer or phone instead of from this browser terminal. This add-on keeps working as it is, and you don't need to move.
 
 If you'd like to try it, Outpost 0.1.2 or later can copy this add-on's Claude history and memory for the `/config` project across, with its **Import from the terminal add-ons** option or the `outpost-import` command. It never copies sign-ins, so you sign in to Claude again in Outpost. Keep this add-on installed until you have checked the result in Outpost. Outpost's documentation explains the details in [Coming from the terminal add-ons](https://github.com/incognitojam/home-assistant-addons/blob/main/outpost/DOCS.md#coming-from-the-terminal-add-ons).
 
