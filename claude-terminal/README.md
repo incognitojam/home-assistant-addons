@@ -11,6 +11,7 @@ Use Anthropic's Claude Code from a browser terminal in your Home Assistant dashb
 - Direct access to your live Home Assistant configuration in `/config`.
 - Automatic Claude launch or a picker for new sessions, saved conversations, and a bash shell.
 - Persistent Claude authentication and settings, with a configurable starting permission mode.
+- Claude's session history kept effectively forever by default (a retention option sets Claude Code's `cleanupPeriodDays`).
 - Home Assistant CLI (`ha`) and Home Assistant-specific context; supports `amd64` and `aarch64`.
 
 ## Get started
@@ -23,6 +24,8 @@ See the add-on's **Documentation** tab in Home Assistant, or [DOCS.md](DOCS.md),
 - Options and the session picker.
 - Network access, security, and persistent data.
 - Examples and troubleshooting.
+
+This repository also has **Outpost for T3 Code** (unofficial), which runs Claude Code and Codex for the T3 Code apps instead of a browser terminal. This add-on keeps working; see "Outpost, another add-on in this repository" in [DOCS.md](DOCS.md).
 
 ## Project
 

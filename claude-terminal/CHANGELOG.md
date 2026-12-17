@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.11.0
+
+### 🛠️ Improvements
+- **Claude's history is kept effectively forever by default**: Claude Code deletes its session transcripts once they are older than 30 days, unless told otherwise. The new **Claude history retention (days)** option, default 999999, sets Claude Code's `cleanupPeriodDays` in its user settings at every start, keeping your other settings. Transcripts deleted before this update can't be brought back by the add-on; Claude's memory files were never affected. See "Claude history retention" in the Documentation tab.
+- **Outpost, another add-on in this repository**: This repository also has **Outpost for T3 Code** (unofficial), which runs Claude Code and Codex on your Home Assistant machine for the T3 Code apps on your other devices instead of in a browser terminal. This add-on keeps working as it is, and you don't need to move. Outpost 0.1.2 or later can copy this add-on's Claude history and memory across, but not sign-ins. See "Outpost, another add-on in this repository" in the Documentation tab.
+
 ## 1.10.0
 
 ### 🛠️ Improvements

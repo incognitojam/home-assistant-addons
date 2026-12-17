@@ -24,3 +24,11 @@ configuration:
       Optional token from claude setup-token. Signs Claude in without /login
       and without access to claude.ai connectors or Remote Control. Leave empty
       to use /login. Accepts a !secret reference.
+  claude_history_retention_days:
+    name: Claude history retention (days)
+    description: >-
+      Claude Code deletes session transcripts older than this when it starts
+      (its own default is 30). The default, 999999, keeps them effectively
+      forever. Memory files aren't affected. Written to Claude's
+      cleanupPeriodDays setting at every start, replacing a value set there by
+      hand.

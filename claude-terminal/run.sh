@@ -216,6 +216,45 @@ configure_permission_mode() {
     fi
 }
 
+# Set Claude's transcript retention (cleanupPeriodDays) in its user settings.
+#
+# Claude deletes session transcripts older than cleanupPeriodDays (30 days when
+# unset) when a session starts. The claude_history_retention_days option owns
+# this key: it is written on every start, so a value edited into the file by
+# hand is replaced. Like the permission mode, failures only warn.
+configure_claude_retention() {
+    local days settings_file tmp mode ok=true
+    days=$(get_addon_option 'claude_history_retention_days' '999999' "${CLAUDE_HISTORY_RETENTION_DAYS:-}")
+    [[ "$days" =~ ^[1-9][0-9]{0,5}$ ]] || days=999999
+    settings_file="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+
+    if [ -L "$settings_file" ]; then
+        bashio::log.warning "Claude history: ${settings_file} is a symbolic link; leaving it unchanged, so cleanupPeriodDays is not set"
+        return 0
+    fi
+    if [ "$(jq '.cleanupPeriodDays' "$settings_file" 2>/dev/null)" = "$days" ]; then
+        bashio::log.info "Claude history: cleanupPeriodDays is ${days} in ${settings_file}"
+        return 0
+    fi
+    mode=644
+    [ -s "$settings_file" ] && mode=$(stat -c %a "$settings_file" 2>/dev/null || echo 644)
+    if ! mkdir -p "${settings_file%/*}" || ! tmp=$(mktemp "${settings_file}.XXXXXX"); then
+        bashio::log.warning "Claude history: could not write ${settings_file}; cleanupPeriodDays is not set"
+        return 0
+    fi
+    if [ -s "$settings_file" ]; then
+        jq --argjson days "$days" '.cleanupPeriodDays = $days' "$settings_file" > "$tmp" 2>/dev/null || ok=false
+    else
+        jq -n --argjson days "$days" '{cleanupPeriodDays: $days}' > "$tmp" 2>/dev/null || ok=false
+    fi
+    if [ "$ok" = true ] && chmod "$mode" "$tmp" && mv "$tmp" "$settings_file"; then
+        bashio::log.info "Claude history: cleanupPeriodDays set to ${days} in ${settings_file}"
+    else
+        rm -f "$tmp"
+        bashio::log.warning "Claude history: could not set cleanupPeriodDays in ${settings_file} (not a JSON object?); leaving it unchanged"
+    fi
+}
+
 # Authenticate Claude with a long-lived token from `claude setup-token`, if set.
 #
 # The token is exported, never logged or passed on a command line, so it
@@ -413,6 +452,7 @@ main() {
 
     init_environment
     configure_permission_mode
+    configure_claude_retention
     configure_oauth_token
     install_tools
     install_claude_context

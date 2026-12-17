@@ -19,8 +19,19 @@ Set these in the add-on's **Configuration** tab, then save and restart:
 | `auto_update_claude` | `true` | Enable Claude's native background updater; a downloaded version takes effect on the next Claude launch. Disabling sets `DISABLE_AUTOUPDATER=1`; it does not roll back a version already installed in persistent storage. |
 | `permission_mode` | `auto` | Set Claude's `permissions.defaultMode` at add-on startup for automatic, picker, and manual launches. Choose `auto`, `acceptEdits`, `default`, or `plan`. |
 | `claude_code_oauth_token` | empty | Sign Claude in with a [long-lived token](#long-lived-token) instead of `/login`. Leave empty to use `/login`. |
+| `claude_history_retention_days` | `999999` | How many days Claude keeps its session transcripts before deleting them. See [Claude history retention](#claude-history-retention). |
 
 Permission modes: `auto` uses an AI classifier to approve or deny actions; `acceptEdits` automatically accepts file edits; `default` prompts before risky actions; `plan` is read-only planning. The add-on opts into auto mode, and availability depends on your Claude account/model. Use `default` if you prefer to approve actions yourself. **Shift+Tab** changes modes within a session.
+
+## Claude history retention
+
+Claude Code deletes its own session transcripts (with their subagent transcripts and tool results) once they are older than its `cleanupPeriodDays` setting, 30 days unless set. It checks when a session starts, at most about once a day, and goes by each file's modification time. Its memory files aren't affected. A deleted conversation is gone from `claude -r` and **Resume from conversation list**, and Claude can no longer read it.
+
+The `claude_history_retention_days` option sets that number. Its default, 999999, keeps history effectively forever; the range is 1 to 999999 days. At every start, before Claude can run, the add-on writes it as `cleanupPeriodDays` into Claude's user settings, `/data/home/.claude/settings.json`, keeping your other settings, and logs a `Claude history:` line.
+
+- The option owns that key: a `cleanupPeriodDays` you edit into the file by hand is replaced at the next start, so change the option instead.
+- Lowering the option makes Claude delete older transcripts the next time a session starts. Transcripts that are already deleted, including any removed before this option existed, can't be brought back by the add-on, only from a backup that has them.
+- If you set `CLAUDE_CONFIG_DIR` yourself in the terminal, for example in `/data/home/.bashrc`, Claude reads its settings from that directory instead, and this option doesn't reach it.
 
 ## Long-lived token
 
@@ -79,6 +90,12 @@ Claude can read and change your live HA configuration and use HA APIs. Back up b
 ### Home Assistant context
 
 The add-on writes Claude's Home Assistant context to `/data/home/.claude/rules/home-assistant.md` on every start; don't edit this file because it is replaced. Put your own instructions in `/config/CLAUDE.md`. An unmodified `/config/CLAUDE.md` installed by an earlier version is removed; an edited copy is kept.
+
+## Outpost, another add-on in this repository
+
+This repository also has **Outpost for T3 Code**, an unofficial add-on that runs a [T3 Code](https://github.com/pingdotgg/t3code) server on your Home Assistant machine. With it, you use Claude Code and Codex on your configuration from the T3 Code apps on your computer or phone instead of from this browser terminal. This add-on keeps working as it is, and you don't need to move.
+
+If you'd like to try it, Outpost 0.1.2 or later can copy this add-on's Claude history and memory for the `/config` project across, with its **Import from the terminal add-ons** option or the `outpost-import` command. It never copies sign-ins, so you sign in to Claude again in Outpost. Keep this add-on installed until you have checked the result in Outpost. Outpost's documentation explains the details in [Coming from the terminal add-ons](https://github.com/incognitojam/home-assistant-addons/blob/main/outpost/DOCS.md#coming-from-the-terminal-add-ons).
 
 ## Home Assistant examples
 
