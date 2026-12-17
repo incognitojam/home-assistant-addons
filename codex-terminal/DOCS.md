@@ -66,6 +66,14 @@ This app supports:
 
 Other architectures are not included because the Codex npm package supports Linux x64 and arm64 binaries.
 
+## Outpost
+
+This repository also has **Outpost for T3 Code**, an add-on that runs a [T3 Code](https://github.com/pingdotgg/t3code) server on your Home Assistant machine. With it, you use Codex and Claude Code from the T3 Code apps on your computer or phone instead of a browser terminal. Outpost is unofficial and not affiliated with T3 Tools, Inc.
+
+This app keeps working as it is, and you don't need to move. If you want to try Outpost, version 0.1.2 or later can copy this app's Codex sessions, and its `memories` folder if there is one, with its **Import from the terminal add-ons** option or its `outpost-import` command. Sign-ins are never copied, so you sign in to Codex again in Outpost. The import reads from this app, so keep it installed until you have checked the result in Outpost.
+
+For what is copied and how, see [Coming from the terminal add-ons](https://github.com/incognitojam/home-assistant-addons/blob/main/outpost/DOCS.md#coming-from-the-terminal-add-ons) in Outpost's documentation.
+
 ## Security Notes
 
 Codex can edit files in `/config` and can run commands inside this app container. Only run tasks you trust and review changes before restarting Home Assistant.
