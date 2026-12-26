@@ -5,9 +5,9 @@
 # Needs no Supervisor, credentials or T3 account. It checks that the image's
 # T3 Code is copied into /data and started through T3 Code's launcher, which
 # offers self-update, that a version already in /data wins over the image's,
-# that a killed server is started again, that the server keeps its identity
-# and /config project
-# when the container is replaced, answers nothing outside the container with
+# that a killed server stops the container non-zero and a stop is clean, that
+# the server keeps its identity and /config project when the container is
+# replaced, answers nothing outside the container with
 # LAN access off, rejects unauthenticated requests with it on, and exports
 # the Claude token option without logging it.
 set -euo pipefail
@@ -243,19 +243,6 @@ docker exec "${run_id}-a" bash -c '
 ' || fail "a global npm install did not land in /data/npm on the agents' PATH"
 pass "global npm installs land in /data/npm and are on the agents' PATH"
 
-# The server dies: the launcher exits, and the add-on starts it again.
-docker exec "${run_id}-a" pkill -KILL -f '/t3 serve$'
-wait_for_log "${run_id}-a" 'T3 Code stopped unexpectedly' 30
-for _ in $(seq 1 60); do
-    [[ "$(docker logs "${run_id}-a" 2>&1 | grep -c 'Listening on http://127\.0\.0\.1:3773')" -ge 2 ]] && break
-    sleep 1
-done
-[[ "$(docker logs "${run_id}-a" 2>&1 | grep -c 'Listening on http://127\.0\.0\.1:3773')" -ge 2 ]] \
-    || fail "the server was not started again after it was killed"
-got="$(capability "${run_id}-a")"
-[[ "${got}" == "boot-service" ]] || fail "after a restart, the server does not advertise self-update: ${got}"
-pass "a killed server is started again and still advertises self-update"
-
 # The owner renames both in T3 Code; the add-on must keep those names.
 docker exec "${run_id}-a" bash -c 't3 environment name -- "Owner Env" && t3 project rename -- /config "Owner Project"' >/dev/null
 
@@ -275,6 +262,20 @@ docker exec "${run_id}-a" bash -c '
         done
     done
 '
+
+# The server dies: the launcher exits, and the container exits with it,
+# non-zero, for Home Assistant's Watchdog to start it again.
+docker exec "${run_id}-a" pkill -KILL -f '/t3 serve$'
+for _ in $(seq 1 30); do
+    [[ "$(docker inspect --format '{{.State.Running}}' "${run_id}-a")" == "false" ]] && break
+    sleep 1
+done
+got="$(docker inspect --format '{{.State.Running}} {{.State.ExitCode}}' "${run_id}-a")"
+[[ "${got}" == false* && "${got}" != "false 0" ]] \
+    || fail "after the server was killed, expected the container to exit non-zero, got: ${got}"
+grep -qE 'T3 Code stopped \(exit code [1-9]' <<< "$(docker logs "${run_id}-a" 2>&1)" \
+    || fail "the log does not say T3 Code stopped with its exit code"
+pass "a killed server stops the container with a non-zero exit code"
 
 # 2. Replace the container on the same /data. The token now comes from
 # /data/options.json, the file the Supervisor writes, not the environment.
@@ -456,6 +457,19 @@ pass "a second start moves nothing"
 mode="$(docker exec "${run_id}-e" jq -r '.defaultRuntimeMode // "unset"' /data/t3/userdata/settings.json)"
 [[ "${mode}" == "auto" ]] || fail "a saved defaultRuntimeMode 'auto' became '${mode}' across a restart"
 pass "a saved default access mode, including auto, is untouched across a restart"
+
+# Stopping the container stops the running server cleanly and quickly.
+for _ in $(seq 1 90); do
+    [[ "$(docker logs "${run_id}-e" 2>&1 | grep -c 'Listening on http://127\.0\.0\.1:3773')" -ge 2 ]] && break
+    sleep 1
+done
+started=$(date +%s)
+docker stop -t 20 "${run_id}-e" >/dev/null
+took=$(( $(date +%s) - started ))
+got="$(docker inspect --format '{{.State.ExitCode}}' "${run_id}-e")"
+[[ "${got}" == "0" ]] || fail "stopping the container exited with code ${got}, expected 0"
+(( took <= 10 )) || fail "stopping the container took ${took}s"
+pass "stopping the container stops the server cleanly (exit 0 in ${took}s)"
 
 # 6. A version in /data wins over the image's, here an older one: a stand-in
 # for 0.0.1 that records how it was run, then runs the image's T3 Code.

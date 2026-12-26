@@ -1,6 +1,6 @@
 # Outpost for T3 Code
 
-A Home Assistant add-on that runs a [T3 Code](https://github.com/pingdotgg/t3code) server on your Home Assistant machine, so the T3 Code apps on your other devices can run Claude Code and Codex agents on your Home Assistant configuration.
+A Home Assistant app that runs a [T3 Code](https://github.com/pingdotgg/t3code) server on your Home Assistant machine, so the T3 Code apps on your other devices can run Claude Code and Codex agents on your Home Assistant configuration.
 
 **Unofficial:** not affiliated with, endorsed by or maintained by T3 Tools, Inc. Outpost runs the official T3 Code release, unmodified (the image's copy checksum-verified, later versions from T3 Code's own server update), and uses no T3 logos or icons.
 
@@ -10,7 +10,7 @@ A Home Assistant add-on that runs a [T3 Code](https://github.com/pingdotgg/t3cod
 - Claude Code and Codex installed and signed in from the T3 Code app, kept across restarts and updates
 - Optional long-lived Claude token instead of a full Claude sign-in
 - Claude's session history kept effectively forever by default (a retention option sets Claude Code's `cleanupPeriodDays`)
-- Optional one-time import of history and memory from this repository's Claude Code and Codex terminal add-ons
+- Optional one-time import of history and memory from this repository's Claude Code and Codex terminal apps
 - New threads start in T3 Code's default mode, Full access: agents change your live configuration without asking unless you choose a stricter mode in the T3 Code app
 - Supports `amd64` and `aarch64`
 

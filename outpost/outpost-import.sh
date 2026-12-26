@@ -639,12 +639,12 @@ main() {
     # An add-on's slug is "<repository id>_<add-on slug>"; only add-ons from
     # Outpost's own repository are sources.
     if [[ "$self" != *_outpost ]]; then
-        error "unexpected add-on slug; nothing was imported"
+        error "unexpected app slug; nothing was imported"
         exit 1
     fi
     prefix="${self%_outpost}"
     if ! api GET /addons; then
-        error "could not list installed add-ons: ${API_ERROR}"
+        error "could not list installed apps: ${API_ERROR}"
         exit 1
     fi
     installed="$API_DATA"

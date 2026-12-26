@@ -480,7 +480,7 @@ configure_claude_retention() {
             write=true
             ;;
         dangling)
-            why_not="${settings} is a symbolic link to $(readlink "$settings"), which doesn't exist, and the add-on doesn't create files through links"
+            why_not="${settings} is a symbolic link to $(readlink "$settings"), which doesn't exist, and the app doesn't create files through links"
             ;;
         value\ *)
             current="${status#value }"
@@ -499,7 +499,7 @@ configure_claude_retention() {
         if write_retention "$target" "$desired"; then
             record_retention "$desired"
         else
-            why_not="the add-on could not write to ${target}"
+            why_not="the app could not write to ${target}"
         fi
     fi
     [ "$(claude_settings_retention "$settings")" = "value ${desired}" ] && applied=true
@@ -507,7 +507,7 @@ configure_claude_retention() {
     # One line on what is in force, and why when it isn't the option.
     claude_retention_in_force
     if [ -z "$CLAUDE_RETENTION_DAYS" ] && [ "$CLAUDE_RETENTION_SOURCE" = "$settings" ]; then
-        bashio::log.warning "Claude history: ${CLAUDE_RETENTION_REASON}, so Claude Code skips deleting old transcripts until that is fixed. The add-on leaves that file as it is, so claude_history_retention_days (${desired}) is not applied"
+        bashio::log.warning "Claude history: ${CLAUDE_RETENTION_REASON}, so Claude Code skips deleting old transcripts until that is fixed. The app leaves that file as it is, so claude_history_retention_days (${desired}) is not applied"
     elif [ -z "$CLAUDE_RETENTION_DAYS" ] && [ "$applied" = "true" ]; then
         bashio::log.warning "Claude history: ${CLAUDE_RETENTION_REASON}, so Claude Code skips deleting old transcripts until that file is fixed. claude_history_retention_days (${desired}) is set in ${settings} and applies once it is"
     elif [ -z "$CLAUDE_RETENTION_DAYS" ]; then
@@ -517,7 +517,7 @@ configure_claude_retention() {
     elif [ "$CLAUDE_RETENTION_SOURCE" = "$settings" ]; then
         bashio::log.warning "Claude history: transcripts are kept for $(claude_retention_phrase "$CLAUDE_RETENTION_DAYS"), from the cleanupPeriodDays set by hand in ${settings}; claude_history_retention_days (${desired}) is not applied. Remove cleanupPeriodDays from that file to use the option"
     elif [ "$CLAUDE_RETENTION_SOURCE" = "default" ]; then
-        bashio::log.error "Claude history: Claude Code applies its default retention of ${CLAUDE_RETENTION_DAYS} days and deletes transcripts older than that, because ${why_not:-the add-on could not apply claude_history_retention_days}; claude_history_retention_days (${desired}) is not applied"
+        bashio::log.error "Claude history: Claude Code applies its default retention of ${CLAUDE_RETENTION_DAYS} days and deletes transcripts older than that, because ${why_not:-the app could not apply claude_history_retention_days}; claude_history_retention_days (${desired}) is not applied"
     elif [ "$applied" = "true" ]; then
         bashio::log.warning "Claude history: transcripts are kept for $(claude_retention_phrase "$CLAUDE_RETENTION_DAYS"), from cleanupPeriodDays in ${CLAUDE_RETENTION_SOURCE}, which takes precedence over claude_history_retention_days (${desired}, set in ${settings})"
     else
@@ -658,11 +658,11 @@ request_t3_connect() {
             save_connect_state "" "$linked_hash"
         fi
         if [ -z "$email" ]; then
-            bashio::log.info "T3 Connect: linked. Devices signed in to your T3 account can reach this add-on. t3_connect_email is only needed to make the request, so leaving it empty is fine"
+            bashio::log.info "T3 Connect: linked. Devices signed in to your T3 account can reach this app. t3_connect_email is only needed to make the request, so leaving it empty is fine"
         elif [ -n "$linked_hash" ] && [ "$email_hash" != "$linked_hash" ]; then
-            bashio::log.warning "T3 Connect: linked, but to the account of an earlier t3_connect_email, not the one set now. The add-on stays on that account. To move it, deregister it there (account menu, T3 Connect, Deregister), then restart the add-on to request the new address"
+            bashio::log.warning "T3 Connect: linked, but to the account of an earlier t3_connect_email, not the one set now. The app stays on that account. To move it, deregister it there (account menu, T3 Connect, Deregister), then restart the app to request the new address"
         else
-            bashio::log.info "T3 Connect: linked. Devices signed in to your T3 account can reach this add-on"
+            bashio::log.info "T3 Connect: linked. Devices signed in to your T3 account can reach this app"
         fi
         return 0
     fi
@@ -716,7 +716,7 @@ request_t3_connect() {
 
     if ! request_json=$(timeout 30 t3 connect --for "$email" --json 2>/dev/null) \
         || [ -z "$(jq -r '.code // empty' <<< "$request_json" 2>/dev/null)" ]; then
-        bashio::log.warning "T3 Connect: could not create a request for ${email:0:1}***@${email#*@}; the add-on retries on its next start"
+        bashio::log.warning "T3 Connect: could not create a request for ${email:0:1}***@${email#*@}; the app retries on its next start"
         CONNECT_REQUEST_FAILED=true
         return 0
     fi
@@ -728,7 +728,7 @@ request_t3_connect() {
 # The add-on couldn't read T3 Connect's state. Leave everything as it is and
 # still create a pairing code, since the machine may well be linked.
 connect_state_unknown() {
-    bashio::log.warning "T3 Connect: could not read the ${1}; leaving T3 Connect as it is. Restart the add-on to try again"
+    bashio::log.warning "T3 Connect: could not read the ${1}; leaving T3 Connect as it is. Restart the app to try again"
     CONNECT_ROUTE=true
 }
 
@@ -781,7 +781,7 @@ resolve_lan_address() {
         if host_port=$(bashio::app.port "${PORT}/tcp" 2>/dev/null); then
             if [ -z "$host_port" ] || [ "$host_port" = "null" ]; then
                 host_port=""
-                bashio::log.warning "LAN access is on, but no host port is published for ${PORT}/tcp, so no device can reach T3 Code. In the add-on's Network card, show disabled ports, set ${PORT}/tcp (or press Reset to defaults), save and restart"
+                bashio::log.warning "LAN access is on, but no host port is published for ${PORT}/tcp, so no device can reach T3 Code. In the app's Network card, show disabled ports, set ${PORT}/tcp (or press Reset to defaults), save and restart"
             fi
         else
             host_port=""
@@ -839,7 +839,7 @@ print_pairing_code() {
         fi
         sleep 2
     done
-    bashio::log.warning "Could not create a pairing code; restart the add-on to try again"
+    bashio::log.warning "Could not create a pairing code; restart the app to try again"
 }
 
 # Every start sweeps away temporary backups an interrupted import may have
@@ -915,7 +915,7 @@ start_server() {
     export T3CODE_LAN=false
     unset T3_BOOT_SERVICE_UNIT
     if [ "$lan_access" = "true" ]; then
-        bashio::log.warning "LAN access is on: T3 Code accepts connections from your network over plain HTTP. Anyone who can reach it and read a pairing code can control this add-on, and anyone watching the network can read the traffic"
+        bashio::log.warning "LAN access is on: T3 Code accepts connections from your network over plain HTTP. Anyone who can reach it and read a pairing code can control this app, and anyone watching the network can read the traffic"
         export T3CODE_HOST=0.0.0.0
         export T3CODE_LAN=true
         resolve_lan_address
@@ -925,13 +925,13 @@ start_server() {
     local pairing_note
     if [ "$CONNECT_ROUTE" = "true" ] || [ "$lan_access" = "true" ]; then
         print_pairing_code &
-        pairing_note="only reachable inside the add-on; use the add-on's pairing code above"
+        pairing_note="only reachable inside Outpost; use Outpost's pairing code above"
     elif [ "$CONNECT_REQUEST_FAILED" = "true" ]; then
-        bashio::log.warning "No device can reach T3 Code until the T3 Connect request is made, so no pairing code is created. Restart the add-on once it can reach the internet"
-        pairing_note="only reachable inside the add-on"
+        bashio::log.warning "No device can reach T3 Code until the T3 Connect request is made, so no pairing code is created. Restart the app once it can reach the internet"
+        pairing_note="only reachable inside Outpost"
     else
         bashio::log.warning "No access route is configured, so no device can reach T3 Code and no pairing code is created. Set t3_connect_email (T3 Connect, recommended) or turn on lan_access, then restart"
-        pairing_note="only reachable inside the add-on"
+        pairing_note="only reachable inside Outpost"
     fi
 
     apply_names &
@@ -944,51 +944,32 @@ start_server() {
     exec > >(sed -u -E "s|^( *pairingUrl: ).*\$|\\1(${pairing_note})|")
 
     cd /config
-    trap stop_launcher TERM INT
+    select_runtime
+    bashio::log.info "Starting T3 Code ${T3_DIR##*/} on port ${PORT} with project /config"
     # The launcher runs the server as its child and swaps it for a new
-    # version when the T3 Code app asks for an update. If the server dies,
-    # the launcher exits non-zero; start it again, picking the active version
-    # anew, unless that happened 5 times within 10 minutes.
-    local status failures=()
-    while :; do
-        select_runtime
-        bashio::log.info "Starting T3 Code ${T3_DIR##*/} on port ${PORT} with project /config"
-        "${T3_DIR}/t3" __service-launcher &
-        LAUNCHER_PID=$!
-        status=0
-        wait "$LAUNCHER_PID" || status=$?
-        # A stop signal interrupts wait; wait again for the launcher to stop
-        # its server.
-        while [ "$STOPPING" = "true" ] && kill -0 "$LAUNCHER_PID" 2>/dev/null; do
-            wait "$LAUNCHER_PID" || true
-        done
-        LAUNCHER_PID=""
-        if [ "$STOPPING" = "true" ]; then
-            exit 0
-        fi
-        if [ "$status" -eq 0 ]; then
-            bashio::log.info "T3 Code's launcher stopped"
-            exit 0
-        fi
-        local now kept=() t
-        now=$(date +%s)
-        for t in "${failures[@]}" "$now"; do
-            if [ $((now - t)) -lt 600 ]; then
-                kept+=("$t")
-            fi
-        done
-        failures=("${kept[@]}")
-        if [ "${#failures[@]}" -ge 5 ]; then
-            bashio::log.error "T3 Code stopped 5 times within 10 minutes (last exit code ${status}); stopping the add-on"
-            exit 1
-        fi
-        bashio::log.warning "T3 Code stopped unexpectedly (exit code ${status}); starting it again in 5 seconds"
-        sleep 5 &
-        wait $! || true
-        if [ "$STOPPING" = "true" ]; then
-            exit 0
-        fi
+    # version when the T3 Code app asks for an update. It exits 0 on a stop
+    # signal and non-zero if the server dies; the app then exits with it, and
+    # Home Assistant's Watchdog, when turned on, starts it again. It stays a
+    # child rather than being exec'd so its exit code can be logged.
+    trap stop_launcher TERM INT
+    "${T3_DIR}/t3" __service-launcher &
+    LAUNCHER_PID=$!
+    # A stop signal interrupts wait; wait on until the launcher has stopped
+    # its server, then take its exit code.
+    while kill -0 "$LAUNCHER_PID" 2>/dev/null; do
+        wait "$LAUNCHER_PID" || true
     done
+    local status=0
+    wait "$LAUNCHER_PID" || status=$?
+    # On a stop the launcher (also signalled directly by the container's
+    # init) may exit non-zero; that is still a clean stop.
+    if [ "$STOPPING" = "true" ]; then
+        exit 0
+    fi
+    if [ "$status" -ne 0 ]; then
+        bashio::log.error "T3 Code stopped (exit code ${status}); the app stops with it"
+    fi
+    exit "$status"
 }
 
 main() {

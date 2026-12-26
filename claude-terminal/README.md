@@ -18,14 +18,14 @@ Use Anthropic's Claude Code from a browser terminal in your Home Assistant dashb
 
 Install **Claude Code** from this repository in the Home Assistant store, start it, and open the web UI. Follow Claude's own sign-in prompts in the terminal.
 
-See the add-on's **Documentation** tab in Home Assistant, or [DOCS.md](DOCS.md), for:
+See the app's **Documentation** tab in Home Assistant, or [DOCS.md](DOCS.md), for:
 
 - Installation and sign-in.
 - Options and the session picker.
 - Network access, security, and persistent data.
 - Examples and troubleshooting.
 
-This repository also has **Outpost for T3 Code** (unofficial), which runs Claude Code and Codex for the T3 Code apps instead of a browser terminal. This add-on keeps working; see "Outpost, another add-on in this repository" in [DOCS.md](DOCS.md).
+This repository also has **Outpost for T3 Code** (unofficial), which runs Claude Code and Codex for the T3 Code apps instead of a browser terminal. This app keeps working; see "Outpost, another app in this repository" in [DOCS.md](DOCS.md).
 
 ## Project
 
