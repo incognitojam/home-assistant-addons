@@ -2,8 +2,11 @@
 # Startup test for the Outpost image, run on the host with Docker:
 #   IMAGE=local/outpost:test outpost/tests/startup.sh
 #
-# Needs no Supervisor, credentials or T3 account. It checks that the server
-# becomes ready from an empty /data, keeps its identity and /config project
+# Needs no Supervisor, credentials or T3 account. It checks that the image's
+# T3 Code is copied into /data and started through T3 Code's launcher, which
+# offers self-update, that a version already in /data wins over the image's,
+# that a killed server is started again, that the server keeps its identity
+# and /config project
 # when the container is replaced, answers nothing outside the container with
 # LAN access off, rejects unauthenticated requests with it on, and exports
 # the Claude token option without logging it.
@@ -31,7 +34,7 @@ cleanup() {
     for c in "${containers[@]}"; do
         docker rm -f "${c}" >/dev/null 2>&1 || true
     done
-    docker volume rm -f "${run_id}-data" "${run_id}-data2" "${run_id}-data3" "${config_volume}" >/dev/null 2>&1 || true
+    docker volume rm -f "${run_id}-data" "${run_id}-data2" "${run_id}-data3" "${run_id}-data4" "${config_volume}" >/dev/null 2>&1 || true
     exit "${status}"
 }
 trap cleanup EXIT
@@ -118,6 +121,29 @@ start "${run_id}-a" --env "CLAUDE_CODE_OAUTH_TOKEN=${pasted_token}"
 wait_for_log "${run_id}-a" 'Listening on http://127\.0\.0\.1:3773'
 pass "server is ready from an empty /data"
 
+# The image's T3 Code is the seed: copied, complete, into the launcher's
+# versions directory, which the launcher selects and runs from.
+seed="$(docker exec "${run_id}-a" printenv OUTPOST_T3_SEED_VERSION)"
+docker exec "${run_id}-a" bash -c '
+    v="$1"
+    [ "$(cat "/data/t3/runtime/versions/${v}/.install-complete")" = "$v" ] \
+        && [ -x "/data/t3/runtime/versions/${v}/t3" ] \
+        && [ "$(jq -r .activeVersion /data/t3/runtime/service-state.json)" = "$v" ] \
+        && [ -z "$(ls -A /data/t3/runtime/versions | grep -vx "$v")" ] \
+        && pgrep -fx "/data/t3/runtime/versions/${v}/t3 __service-launcher" >/dev/null \
+        && pgrep -fx "/data/t3/runtime/versions/${v}/t3 serve" >/dev/null
+' _ "${seed}" || fail "the image's T3 Code ${seed} was not copied into /data and started through the launcher"
+pass "the image's T3 Code ${seed} is copied into /data and runs under T3 Code's launcher"
+
+# What the T3 Code app reads to offer a server update.
+capability() {
+    docker exec "$1" curl -fsS --max-time 10 http://127.0.0.1:3773/.well-known/t3/environment \
+        | jq -r '.capabilities.serverSelfUpdate // "none"'
+}
+got="$(capability "${run_id}-a")"
+[[ "${got}" == "boot-service" ]] || fail "the server does not advertise self-update: ${got}"
+pass "the server advertises self-update"
+
 wait_for_log "${run_id}-a" 'Naming: /config project is now' 90
 first="$(identity "${run_id}-a")"
 jq -e '.projects | length == 1 and .[0].workspaceRoot == "/config"' <<< "${first}" >/dev/null \
@@ -137,7 +163,7 @@ code="$(sibling_probe "${run_id}-a" 3774)"
 pass "with LAN access off, the watchdog health check reports healthy"
 
 docker exec "${run_id}-a" bash -c '
-    pid=$(pgrep -f "/opt/t3/t3 --mode web" | head -n 1)
+    pid=$(pgrep -f "/t3 serve\$" | head -n 1)
     tr "\0" "\n" < "/proc/${pid}/environ" | grep -qx "CLAUDE_CODE_OAUTH_TOKEN='"${token}"'"
 ' || fail "the T3 server's environment lacks the whitespace-stripped token"
 logs="$(docker logs "${run_id}-a" 2>&1)"
@@ -210,12 +236,25 @@ docker exec "${run_id}-a" bash -c '
     printf "{\"name\":\"outpost-npm-test\",\"version\":\"1.0.0\",\"bin\":{\"outpost-npm-test\":\"bin/cli.js\"}}" > /tmp/outpost-npm-test/package.json
     printf "#!/usr/bin/env node\nconsole.log(\"npm-ok\")\n" > /tmp/outpost-npm-test/bin/cli.js
     NPM_CONFIG_PREFIX=/data/npm npm install -g --no-audit --no-fund /tmp/outpost-npm-test >/dev/null 2>&1
-    pid=$(pgrep -f "/opt/t3/t3 --mode web" | head -n 1)
+    pid=$(pgrep -f "/t3 serve\$" | head -n 1)
     agent_path=$(tr "\0" "\n" < "/proc/${pid}/environ" | sed -n "s/^PATH=//p")
     [ "$(PATH="$agent_path" outpost-npm-test)" = "npm-ok" ] \
         && [ "$(PATH="$agent_path" command -v outpost-npm-test)" = "/data/npm/bin/outpost-npm-test" ]
 ' || fail "a global npm install did not land in /data/npm on the agents' PATH"
 pass "global npm installs land in /data/npm and are on the agents' PATH"
+
+# The server dies: the launcher exits, and the add-on starts it again.
+docker exec "${run_id}-a" pkill -KILL -f '/t3 serve$'
+wait_for_log "${run_id}-a" 'T3 Code stopped unexpectedly' 30
+for _ in $(seq 1 60); do
+    [[ "$(docker logs "${run_id}-a" 2>&1 | grep -c 'Listening on http://127\.0\.0\.1:3773')" -ge 2 ]] && break
+    sleep 1
+done
+[[ "$(docker logs "${run_id}-a" 2>&1 | grep -c 'Listening on http://127\.0\.0\.1:3773')" -ge 2 ]] \
+    || fail "the server was not started again after it was killed"
+got="$(capability "${run_id}-a")"
+[[ "${got}" == "boot-service" ]] || fail "after a restart, the server does not advertise self-update: ${got}"
+pass "a killed server is started again and still advertises self-update"
 
 # The owner renames both in T3 Code; the add-on must keep those names.
 docker exec "${run_id}-a" bash -c 't3 environment name -- "Owner Env" && t3 project rename -- /config "Owner Project"' >/dev/null
@@ -251,7 +290,7 @@ second="$(identity "${run_id}-b")"
 pass "a replaced container keeps its environment id and /config project"
 
 docker exec "${run_id}-b" bash -c '
-    pid=$(pgrep -f "/opt/t3/t3 --mode web" | head -n 1)
+    pid=$(pgrep -f "/t3 serve\$" | head -n 1)
     tr "\0" "\n" < "/proc/${pid}/environ" | grep -qx "CLAUDE_CODE_OAUTH_TOKEN='"${token}"'"
 ' || fail "the token from /data/options.json did not reach T3 Code"
 logs="$(docker logs "${run_id}-b" 2>&1)"
@@ -280,7 +319,7 @@ if docker exec "${run_id}-b" test -e /data/shadowed-tools-ran; then
     fail "the add-on ran planted executables: $(docker exec "${run_id}-b" cat /data/shadowed-tools-ran | tr '\n' ' ')"
 fi
 resolved="$(docker exec "${run_id}-b" bash -c '
-    pid=$(pgrep -f "/opt/t3/t3 --mode web" | head -n 1)
+    pid=$(pgrep -f "/t3 serve\$" | head -n 1)
     agent_path=$(tr "\0" "\n" < "/proc/${pid}/environ" | sed -n "s/^PATH=//p")
     for tool in t3 git jq curl node npm ha; do printf "%s " "$(PATH="$agent_path" command -v "$tool")"; done
 ')"
@@ -314,9 +353,9 @@ pass "with LAN access on, the server answers and rejects unauthenticated API req
 # stopped (the container keeps running), healthy again once it continues.
 code="$(sibling_probe "${run_id}-c" 3774)"
 [[ "${code}" == "200" ]] || fail "with LAN access on, the watchdog health check answered ${code}"
-docker exec "${run_id}-c" pkill -STOP -f '^/opt/t3/t3 --mode web'
+docker exec "${run_id}-c" pkill -STOP -f '/t3 serve$'
 code="$(sibling_probe "${run_id}-c" 3774)"
-docker exec "${run_id}-c" pkill -CONT -f '^/opt/t3/t3 --mode web'
+docker exec "${run_id}-c" pkill -CONT -f '/t3 serve$'
 [[ "${code}" == "503" ]] || fail "with the server stopped, the watchdog health check answered ${code}, expected 503"
 code="$(sibling_probe "${run_id}-c" 3774)"
 [[ "${code}" == "200" ]] || fail "after the server continued, the watchdog health check answered ${code}"
@@ -417,5 +456,36 @@ pass "a second start moves nothing"
 mode="$(docker exec "${run_id}-e" jq -r '.defaultRuntimeMode // "unset"' /data/t3/userdata/settings.json)"
 [[ "${mode}" == "auto" ]] || fail "a saved defaultRuntimeMode 'auto' became '${mode}' across a restart"
 pass "a saved default access mode, including auto, is untouched across a restart"
+
+# 6. A version in /data wins over the image's, here an older one: a stand-in
+# for 0.0.1 that records how it was run, then runs the image's T3 Code.
+docker rm -f "${run_id}-e" >/dev/null
+volume="${run_id}-data4"
+docker volume create "${volume}" >/dev/null
+docker run --rm --volume "${volume}:/data" --entrypoint bash "${IMAGE}" -c '
+    d=/data/t3/runtime/versions/0.0.1
+    mkdir -p "$d"
+    cat > "$d/t3" <<"STUB"
+#!/bin/sh
+echo "$*" >> /data/stand-in-ran
+exec /opt/t3/t3 "$@"
+STUB
+    chmod +x "$d/t3"
+    printf 0.0.1 > "$d/.install-complete"
+    printf "{\"protocol\":4,\"activeVersion\":\"0.0.1\"}" > /data/t3/runtime/service-state.json
+' >/dev/null 2>&1
+start "${run_id}-f"
+wait_for_log "${run_id}-f" 'Starting T3 Code 0\.0\.1 on port' 60
+docker exec "${run_id}-f" t3 --version >/dev/null
+sleep 3
+got="$(docker exec "${run_id}-f" bash -c 'cat /data/stand-in-ran; ls /data/t3/runtime/versions')"
+grep -qx -e '__service-launcher' <<< "${got}" || fail "the launcher was not started from the version in /data: ${got}"
+grep -qx -e '--version' <<< "${got}" || fail "the t3 wrapper did not run the version in /data: ${got}"
+if grep -qx -e "${seed}" <<< "${got}"; then
+    fail "the image's T3 Code was copied in although /data has a version: ${got}"
+fi
+[[ "$(docker exec "${run_id}-f" jq -c . /data/t3/runtime/service-state.json)" == '{"protocol":4,"activeVersion":"0.0.1"}' ]] \
+    || fail "service-state.json was changed"
+pass "the version in /data wins over the image's, for the server and the t3 wrapper"
 
 echo "All startup checks passed"

@@ -14,6 +14,8 @@ readonly SYSTEM_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bi
 export PATH="$SYSTEM_PATH"
 # shellcheck source=claude-retention.sh
 . /opt/outpost/claude-retention.sh
+# shellcheck source=t3-runtime.sh
+. /opt/outpost/t3-runtime.sh
 
 # Set by request_t3_connect: true when this machine is on T3 Connect or has a
 # request waiting for approval.
@@ -205,6 +207,22 @@ read_project() {
             | {id, title, projectIcon}'
 }
 
+# Register /config as a project when it has none (a new install, or the
+# owner removed it), titled "config" like any folder T3 Code adds. The server
+# T3 Code's launcher starts doesn't do this itself.
+ensure_config_project() {
+    local projects
+    projects=$(server_api orchestration:read GET /api/projects) || return 0
+    if jq -e '[.projects[] | select(.workspaceRoot == "/config" and .deletedAt == null)] | length > 0'         <<< "$projects" >/dev/null 2>&1; then
+        return 0
+    fi
+    if t3 project add -- /config >/dev/null 2>&1; then
+        bashio::log.info "Added /config as a T3 Code project"
+    else
+        bashio::log.warning "Could not add /config as a T3 Code project; trying again at the next start"
+    fi
+}
+
 # Name the environment and the /config project from the environment_name
 # option. The option is the owner's explicit choice, so changing it renames
 # both. A rename done in T3 Code is kept for as long as the option keeps the
@@ -260,6 +278,7 @@ apply_names() {
         curl -s -o /dev/null -m 2 "http://127.0.0.1:${PORT}/" && break
         sleep 1
     done
+    ensure_config_project
     for _ in $(seq 1 30); do
         if project=$(read_project); then
             break
@@ -828,16 +847,65 @@ start_import() {
     fi
 }
 
+# The T3 Code the server runs: the launcher's active version in /data if its
+# directory is complete, which is where the T3 Code app's updates go, so it
+# wins even over a newer copy in the image. Without one (a new install, or an
+# install from before 0.2.0) the image's copy in /opt/t3 is copied into
+# /data as T3 Code's launcher would install it: into a temporary sibling,
+# the .install-complete marker last, then renamed into place. Sets T3_DIR.
+readonly T3_SEED_VERSION="${OUTPOST_T3_SEED_VERSION:?}"
+T3_DIR=""
+select_runtime() {
+    local versions="${T3_RUNTIME_DIR}/versions" staging
+    T3_DIR=$(t3_active_dir)
+    if [ -n "$T3_DIR" ]; then
+        return 0
+    fi
+    T3_DIR="${versions}/${T3_SEED_VERSION}"
+    if t3_version_complete "$T3_SEED_VERSION"; then
+        return 0
+    fi
+    bashio::log.info "Copying T3 Code ${T3_SEED_VERSION} from the image into ${versions}, once (about 500 MB)"
+    staging="${versions}/.outpost-seed-${T3_SEED_VERSION}"
+    rm -rf "$staging" "$T3_DIR"
+    if ! mkdir -p "$versions" \
+        || ! cp -a /opt/t3 "$staging" \
+        || ! printf '%s' "$T3_SEED_VERSION" > "${staging}/.install-complete" \
+        || ! mv "$staging" "$T3_DIR"; then
+        rm -rf "$staging"
+        bashio::log.error "Could not copy T3 Code into ${versions} (is the storage full?)"
+        exit 1
+    fi
+}
+
+LAUNCHER_PID=""
+STOPPING=false
+stop_launcher() {
+    STOPPING=true
+    if [ -n "$LAUNCHER_PID" ]; then
+        kill -TERM "$LAUNCHER_PID" 2>/dev/null || true
+    fi
+}
+
 start_server() {
-    local lan_access host_args
+    local lan_access
     lan_access=$(get_addon_option 'lan_access' 'false' "${LAN_ACCESS:-}")
 
+    # T3 Code's launcher takes its settings from the environment and passes
+    # them on to the server it starts. The host is always set: without it, a
+    # launcher-managed server listens on every interface.
+    export T3CODE_MODE=web
+    export T3CODE_PORT="$PORT"
+    export T3CODE_NO_BROWSER=true
     # Loopback by default: T3 Connect's tunnel runs inside the container and
     # reaches the server on 127.0.0.1, so nothing needs to listen elsewhere.
-    host_args=(--host 127.0.0.1)
+    export T3CODE_HOST=127.0.0.1
+    export T3CODE_LAN=false
+    unset T3_BOOT_SERVICE_UNIT
     if [ "$lan_access" = "true" ]; then
         bashio::log.warning "LAN access is on: T3 Code accepts connections from your network over plain HTTP. Anyone who can reach it and read a pairing code can control this add-on, and anyone watching the network can read the traffic"
-        host_args=(--host 0.0.0.0 --lan)
+        export T3CODE_HOST=0.0.0.0
+        export T3CODE_LAN=true
         resolve_lan_address
     fi
 
@@ -858,22 +926,57 @@ start_server() {
     # The Supervisor watchdog's health check (port 3774, see health.py).
     python3 -I /opt/outpost/health.py &
 
-    # T3 Code logs its own pairing URL on start. It points at 127.0.0.1 inside
-    # the add-on, so it can't be used from another device; drop its token.
+    # T3 Code may log its own pairing URL on start. It points at 127.0.0.1
+    # inside the add-on, so it can't be used from another device; drop its
+    # token.
     exec > >(sed -u -E "s|^( *pairingUrl: ).*\$|\\1(${pairing_note})|")
 
     cd /config
-    bashio::log.info "Starting T3 Code $(/opt/t3/t3 --version) on port ${PORT} with project /config"
-    # The top-level command (not `serve`) is the one that can register /config
-    # as a project when it is missing.
-    exec /opt/t3/t3 \
-        --mode web \
-        --no-browser \
-        --base-dir "$T3_HOME" \
-        --port "$PORT" \
-        "${host_args[@]}" \
-        --auto-bootstrap-project-from-cwd \
-        /config
+    trap stop_launcher TERM INT
+    # The launcher runs the server as its child and swaps it for a new
+    # version when the T3 Code app asks for an update. If the server dies,
+    # the launcher exits non-zero; start it again, picking the active version
+    # anew, unless that happened 5 times within 10 minutes.
+    local status failures=()
+    while :; do
+        select_runtime
+        bashio::log.info "Starting T3 Code ${T3_DIR##*/} on port ${PORT} with project /config"
+        "${T3_DIR}/t3" __service-launcher &
+        LAUNCHER_PID=$!
+        status=0
+        wait "$LAUNCHER_PID" || status=$?
+        # A stop signal interrupts wait; wait again for the launcher to stop
+        # its server.
+        while [ "$STOPPING" = "true" ] && kill -0 "$LAUNCHER_PID" 2>/dev/null; do
+            wait "$LAUNCHER_PID" || true
+        done
+        LAUNCHER_PID=""
+        if [ "$STOPPING" = "true" ]; then
+            exit 0
+        fi
+        if [ "$status" -eq 0 ]; then
+            bashio::log.info "T3 Code's launcher stopped"
+            exit 0
+        fi
+        local now kept=() t
+        now=$(date +%s)
+        for t in "${failures[@]}" "$now"; do
+            if [ $((now - t)) -lt 600 ]; then
+                kept+=("$t")
+            fi
+        done
+        failures=("${kept[@]}")
+        if [ "${#failures[@]}" -ge 5 ]; then
+            bashio::log.error "T3 Code stopped 5 times within 10 minutes (last exit code ${status}); stopping the add-on"
+            exit 1
+        fi
+        bashio::log.warning "T3 Code stopped unexpectedly (exit code ${status}); starting it again in 5 seconds"
+        sleep 5 &
+        wait $! || true
+        if [ "$STOPPING" = "true" ]; then
+            exit 0
+        fi
+    done
 }
 
 main() {

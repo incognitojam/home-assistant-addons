@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
-# Pins Outpost to a newer T3 Code release, with the Linux archive checksums
-# from that release's SHA256SUMS, and bumps the add-on patch version.
-# Uses T3_RELEASE_OVERRIDE if set, otherwise the latest stable GitHub release.
+# Moves the T3 Code release Outpost's image seeds new installs with to a newer
+# one, with the Linux archive checksums from that release's SHA256SUMS, and
+# bumps the add-on patch version. Installed servers update themselves from the
+# T3 Code app, so the seed only needs to keep up loosely: the latest stable
+# GitHub release is taken only once the seed is 3 or more stable releases
+# behind it, or on another major or minor version. T3_RELEASE_OVERRIDE, if
+# set, is taken whenever it is newer than the seed.
 set -euo pipefail
 
 addon_dir="${ADDON_DIR:-outpost}"
@@ -36,16 +40,16 @@ version_gt() {
     '
 }
 
+# UPSTREAM_TOKEN is the workflow's read-only GITHUB_TOKEN, never the App
+# token: it only avoids the anonymous rate limit, which GitHub-hosted runners
+# share by IP address.
+auth=()
+if [[ -n "${UPSTREAM_TOKEN:-}" ]]; then
+    auth=(-H "Authorization: Bearer ${UPSTREAM_TOKEN}")
+fi
 t3_release="${T3_RELEASE_OVERRIDE:-}"
 if [[ -z "${t3_release}" ]]; then
     # GitHub's latest release is the stable channel; nightlies are prereleases.
-    # UPSTREAM_TOKEN is the workflow's read-only GITHUB_TOKEN, never the App
-    # token: it only avoids the anonymous rate limit, which GitHub-hosted
-    # runners share by IP address.
-    auth=()
-    if [[ -n "${UPSTREAM_TOKEN:-}" ]]; then
-        auth=(-H "Authorization: Bearer ${UPSTREAM_TOKEN}")
-    fi
     t3_release="$(curl -fsSL "${auth[@]}" "https://api.github.com/repos/${repo}/releases/latest" | jq -r .tag_name)"
 fi
 t3_release="${t3_release#v}"
@@ -58,8 +62,36 @@ validate_version "add-on" "${current_addon_version}"
 
 if ! version_gt "${t3_release}" "${current_t3_release}"; then
     write_output changed false
-    printf 'T3 Code %s is not newer than the pinned %s\n' "${t3_release}" "${current_t3_release}"
+    write_output stale true
+    printf 'T3 Code %s is not newer than the seed %s\n' "${t3_release}" "${current_t3_release}"
     exit 0
+fi
+
+# How many stable releases the seed is behind, unless the release was chosen
+# by hand. RELEASES_JSON (a JSON array like GitHub's list) replaces the lookup
+# in tests.
+if [[ -z "${T3_RELEASE_OVERRIDE:-}" ]]; then
+    releases="${RELEASES_JSON:-$(curl -fsSL "${auth[@]}" "https://api.github.com/repos/${repo}/releases?per_page=100")}"
+    behind=0
+    # The list holds the newest 100 releases, nightlies included; a seed that
+    # isn't among them is far behind.
+    if ! jq -e --arg tag "v${current_t3_release}" 'any(.[]; .tag_name == $tag)' <<< "${releases}" >/dev/null; then
+        behind=100
+    fi
+    while IFS= read -r tag; do
+        tag="${tag#v}"
+        [[ "${tag}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+        if version_gt "${tag}" "${current_t3_release}" && ! version_gt "${tag}" "${t3_release}"; then
+            behind=$((behind + 1))
+        fi
+    done < <(jq -r '.[] | select(.draft == false and .prerelease == false) | .tag_name' <<< "${releases}")
+    if (( behind < 3 )) && [[ "${t3_release%.*}" == "${current_t3_release%.*}" ]]; then
+        write_output changed false
+        write_output stale false
+        printf 'The seed %s is %d stable release(s) behind %s; it is bumped at 3, or on a new minor version\n' \
+            "${current_t3_release}" "${behind}" "${t3_release}"
+        exit 0
+    fi
 fi
 
 sums="$(curl -fsSL "https://github.com/${repo}/releases/download/v${t3_release}/SHA256SUMS")"
@@ -85,7 +117,7 @@ perl -pi -e "s/^version: .*/version: \"${addon_version}\"/" "${config}"
 ENTRY="## ${addon_version}
 
 ### Maintenance
-- Update T3 Code to ${t3_release}.
+- New installs now start with T3 Code ${t3_release}. Installed servers keep updating from the T3 Code app as before.
 
 " perl -0pi -e 's/\A(# Changelog\n\n)/$1$ENV{ENTRY}/' "${changelog}"
 
@@ -94,5 +126,5 @@ write_output t3_release "${t3_release}"
 write_output previous_t3_release "${current_t3_release}"
 write_output addon_version "${addon_version}"
 write_output previous_addon_version "${current_addon_version}"
-printf 'Updated T3 Code %s -> %s, add-on %s -> %s\n' \
+printf 'Updated the T3 Code seed %s -> %s, add-on %s -> %s\n' \
     "${current_t3_release}" "${t3_release}" "${current_addon_version}" "${addon_version}"

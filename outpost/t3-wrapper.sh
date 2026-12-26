@@ -5,10 +5,11 @@
 export HOME=/data/home
 export T3CODE_HOME="${T3CODE_HOME:-/data/t3}"
 
-# The add-on image pins T3 Code, and the server always runs the copy in
-# /opt/t3. Updating or installing T3 Code here would only download an unused
-# copy into /data, and the add-on has no background service to set up. Find
-# the subcommand past any global flags (some take a value) and refuse those.
+# The server's version is updated from the T3 Code app, through T3 Code's
+# launcher. `t3 update` here only downloads a copy the launcher never
+# switches to, and the add-on runs the server itself, so there is no service
+# to install. Find the subcommand past any global flags (some take a value)
+# and refuse those.
 subcommand=""
 skip_value=false
 for arg in "$@"; do
@@ -30,9 +31,13 @@ for arg in "$@"; do
 done
 case "$subcommand" in
     update | install | uninstall | service | up)
-        echo "t3 ${subcommand} is not available in Outpost: Outpost's own updates bring new T3 Code versions, and Outpost runs the server itself." >&2
+        echo "t3 ${subcommand} is not available in Outpost: update T3 Code from the T3 Code app, which updates this server, and Outpost runs the server itself." >&2
         exit 1
         ;;
 esac
 
-exec /opt/t3/t3 "$@"
+# The version the server runs (see t3-runtime.sh), else the image's own.
+# shellcheck source=t3-runtime.sh
+. /opt/outpost/t3-runtime.sh
+dir=$(t3_active_dir)
+exec "${dir:-/opt/t3}/t3" "$@"
