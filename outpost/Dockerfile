@@ -9,9 +9,9 @@ ARG CLI_SHA256_AMD64=701be67aee9f1e092254097a40d006b450d1578641a262258b182237987
 ARG CLI_SHA256_AARCH64=af8c03ccddb65d223d7b7dab1570197b8a2ff8fc7139c1db054d08a91a4f8073
 # T3 Code release from https://github.com/pingdotgg/t3code/releases, with the
 # archive checksums published in that release's SHA256SUMS.
-ARG T3_VERSION=0.1.16
-ARG T3_SHA256_ARM64=44663d582c950774ef9fb1507349d96102dd3e71f5b728a88e20acf67b447c04
-ARG T3_SHA256_X64=f1ba7ef3a640126cfdffd328e2ddbc3d634aa251189889f10b2242a481d413ca
+ARG T3_VERSION=0.1.18
+ARG T3_SHA256_ARM64=2ca70437fa3e5ab01db0c9f97a8d4a8e9cd5f774815522816536f1ba6ed09bb5
+ARG T3_SHA256_X64=f0e117ca1fd9319a6161db432f99db7f51ef26d59e1efdb5dd3001eab97f75b2
 # npm from the npm registry, verified against the SHA-512 behind the
 # registry's published integrity. npm 11 is the newest line that runs on
 # Debian's Node.js 20. Debian's own npm package is older (9.2) and pulls in

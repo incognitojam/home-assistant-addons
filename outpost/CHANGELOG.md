@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.4
+
+### Maintenance
+- Update T3 Code to 0.1.18.
+
 ## 0.1.3
 
 - **Watchdog health check.** With **Watchdog** on (the add-on's **Info** tab), Home Assistant now also restarts the add-on when T3 Code is running but stops answering, not only when it exits. It works with LAN access on or off and opens nothing new to the network.
