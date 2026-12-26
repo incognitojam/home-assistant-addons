@@ -209,11 +209,13 @@ read_project() {
 
 # Register /config as a project when it has none (a new install, or the
 # owner removed it), titled "config" like any folder T3 Code adds. The server
-# T3 Code's launcher starts doesn't do this itself.
+# T3 Code's launcher starts doesn't do this itself. Fails, for a retry, when
+# the server's API doesn't answer.
 ensure_config_project() {
     local projects
-    projects=$(server_api orchestration:read GET /api/projects) || return 0
-    if jq -e '[.projects[] | select(.workspaceRoot == "/config" and .deletedAt == null)] | length > 0'         <<< "$projects" >/dev/null 2>&1; then
+    projects=$(server_api orchestration:read GET /api/projects) || return 1
+    if jq -e '[.projects[] | select(.workspaceRoot == "/config" and .deletedAt == null)] | length > 0' \
+        <<< "$projects" >/dev/null 2>&1; then
         return 0
     fi
     if t3 project add -- /config >/dev/null 2>&1; then
@@ -272,20 +274,30 @@ apply_names() {
         bashio::log.info "Naming: keeping the environment name set in T3 Code; change environment_name to rename it from here"
     fi
 
-    # Issue the read session only once the server answers: a session revoked
-    # while the server is still starting stays active until it expires.
-    for _ in $(seq 1 60); do
-        curl -s -o /dev/null -m 2 "http://127.0.0.1:${PORT}/" && break
+    # Issue the read session only once the server's API answers: a session
+    # revoked while the server is still starting stays active until it
+    # expires. Unauthenticated, the API says 503 while the server starts
+    # (for a few seconds after it listens) and 401 once it is ready.
+    local api_status
+    for _ in $(seq 1 90); do
+        api_status=$(curl -s -o /dev/null -m 2 -w '%{http_code}' "http://127.0.0.1:${PORT}/api/projects") || true
+        [ "$api_status" != "000" ] && [ "$api_status" != "503" ] && break
         sleep 1
     done
-    ensure_config_project
+    local ensured=false
     for _ in $(seq 1 30); do
-        if project=$(read_project); then
+        if [ "$ensured" = "false" ] && ensure_config_project; then
+            ensured=true
+        fi
+        if [ "$ensured" = "true" ] && project=$(read_project); then
             break
         fi
         project=""
         sleep 2
     done
+    if [ "$ensured" = "false" ]; then
+        bashio::log.warning "Could not check that /config is a T3 Code project, because the server's API did not answer; trying again at the next start"
+    fi
     current=$(jq -r '.title // empty' <<< "$project" 2>/dev/null) || current=""
     project_id=$(jq -r '.id // empty' <<< "$project" 2>/dev/null) || project_id=""
     # A project with another id was created anew (T3 Code registers /config
