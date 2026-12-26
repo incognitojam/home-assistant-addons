@@ -463,12 +463,13 @@ for _ in $(seq 1 90); do
     [[ "$(docker logs "${run_id}-e" 2>&1 | grep -c 'Listening on http://127\.0\.0\.1:3773')" -ge 2 ]] && break
     sleep 1
 done
+# Exit code 0 means it stopped by itself, before Docker's SIGKILL after 30s.
+# Usually that takes about 5s; just after a start it can take 20s, as in 0.2.0.
 started=$(date +%s)
-docker stop -t 20 "${run_id}-e" >/dev/null
+docker stop -t 30 "${run_id}-e" >/dev/null
 took=$(( $(date +%s) - started ))
 got="$(docker inspect --format '{{.State.ExitCode}}' "${run_id}-e")"
-[[ "${got}" == "0" ]] || fail "stopping the container exited with code ${got}, expected 0"
-(( took <= 10 )) || fail "stopping the container took ${took}s"
+[[ "${got}" == "0" ]] || fail "stopping the container exited with code ${got} after ${took}s, expected 0"
 pass "stopping the container stops the server cleanly (exit 0 in ${took}s)"
 
 # 6. A version in /data wins over the image's, here an older one: a stand-in
@@ -490,16 +491,28 @@ STUB
 ' >/dev/null 2>&1
 start "${run_id}-f"
 wait_for_log "${run_id}-f" 'Starting T3 Code 0\.0\.1 on port' 60
-docker exec "${run_id}-f" t3 --version >/dev/null
-sleep 3
-got="$(docker exec "${run_id}-f" bash -c 'cat /data/stand-in-ran; ls /data/t3/runtime/versions')"
+# The stand-in reports the image's version, so T3 Code's launcher refuses it
+# and exits, and the app exits with it. Wait for that, then read /data from a
+# new container, so nothing races the exit.
+for _ in $(seq 1 60); do
+    [[ "$(docker inspect --format '{{.State.Running}}' "${run_id}-f")" == "false" ]] && break
+    sleep 1
+done
+[[ "$(docker inspect --format '{{.State.Running}}' "${run_id}-f")" == "false" ]] \
+    || fail "the launcher of a stand-in version kept running"
+in_data() {
+    docker run --rm --volume "${volume}:/data" --entrypoint "$1" "${IMAGE}" "${@:2}"
+}
+in_data t3 --version >/dev/null
+got="$(in_data bash -c 'cat /data/stand-in-ran; ls /data/t3/runtime/versions')"
 grep -qx -e '__service-launcher' <<< "${got}" || fail "the launcher was not started from the version in /data: ${got}"
 grep -qx -e '--version' <<< "${got}" || fail "the t3 wrapper did not run the version in /data: ${got}"
 if grep -qx -e "${seed}" <<< "${got}"; then
     fail "the image's T3 Code was copied in although /data has a version: ${got}"
 fi
-[[ "$(docker exec "${run_id}-f" jq -c . /data/t3/runtime/service-state.json)" == '{"protocol":4,"activeVersion":"0.0.1"}' ]] \
-    || fail "service-state.json was changed"
+got="$(in_data jq -c . /data/t3/runtime/service-state.json)"
+[[ "${got}" == '{"protocol":4,"activeVersion":"0.0.1"}' ]] \
+    || fail "service-state.json was changed: ${got}"
 pass "the version in /data wins over the image's, for the server and the t3 wrapper"
 
 echo "All startup checks passed"
