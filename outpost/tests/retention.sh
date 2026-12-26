@@ -165,7 +165,7 @@ pass "integer-valued literals such as 30.0 and 1e3 are read as 30 and 1000"
 in_volumes "printf '{\"model\": \"opus\",\n' > ${settings}"
 before="$(checksum)"
 apply
-out_has "Claude history: ${settings} isn't a file holding one JSON object, so Claude Code skips deleting old transcripts until that is fixed. The add-on leaves that file as it is"
+out_has "Claude history: ${settings} isn't a file holding one JSON object, so Claude Code skips deleting old transcripts until that is fixed. The app leaves that file as it is"
 [[ "$(checksum)" == "${before}" ]] || fail "a malformed settings file was changed"
 in_volumes "printf '{}\n{}\n' > ${settings}"
 before="$(checksum)"

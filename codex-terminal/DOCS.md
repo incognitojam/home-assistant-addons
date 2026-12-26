@@ -49,9 +49,9 @@ The Home Assistant CLI is installed as `ha`. The app also has Supervisor API and
 
 ## Codex Instructions
 
-The add-on installs short Home Assistant guidance at `/data/.codex/AGENTS.md`, Codex's global instructions location in private add-on storage. Updates replace it only while it matches the last bundled copy; existing user instructions and local edits are preserved. Put project instructions in `/config/AGENTS.md`. A user-created `/data/.codex/AGENTS.override.md` takes precedence over the global file.
+The app installs short Home Assistant guidance at `/data/.codex/AGENTS.md`, Codex's global instructions location in private app storage. Updates replace it only while it matches the last bundled copy; existing user instructions and local edits are preserved. Put project instructions in `/config/AGENTS.md`. A user-created `/data/.codex/AGENTS.override.md` takes precedence over the global file.
 
-Earlier versions installed this guidance at `/config/AGENTS.md`. On startup, the add-on removes only unchanged copies it shipped, preserves modified copies, and retires the old checksum stamp.
+Earlier versions installed this guidance at `/config/AGENTS.md`. On startup, the app removes only unchanged copies it shipped, preserves modified copies, and retires the old checksum stamp.
 
 ## Terminal
 
@@ -68,11 +68,11 @@ Other architectures are not included because the Codex npm package supports Linu
 
 ## Outpost
 
-This repository also has **Outpost for T3 Code**, an add-on that runs a [T3 Code](https://github.com/pingdotgg/t3code) server on your Home Assistant machine. With it, you use Codex and Claude Code from the T3 Code apps on your computer or phone instead of a browser terminal. Outpost is unofficial and not affiliated with T3 Tools, Inc.
+This repository also has **Outpost for T3 Code**, an app that runs a [T3 Code](https://github.com/pingdotgg/t3code) server on your Home Assistant machine. With it, you use Codex and Claude Code from the T3 Code apps on your computer or phone instead of a browser terminal. Outpost is unofficial and not affiliated with T3 Tools, Inc.
 
-This app keeps working as it is, and you don't need to move. If you want to try Outpost, version 0.1.2 or later can copy this app's Codex sessions, and its `memories` folder if there is one, with its **Import from the terminal add-ons** option or its `outpost-import` command. Sign-ins are never copied, so you sign in to Codex again in Outpost. The import reads from this app, so keep it installed until you have checked the result in Outpost.
+This app keeps working as it is, and you don't need to move. If you want to try Outpost, version 0.1.2 or later can copy this app's Codex sessions, and its `memories` folder if there is one, with its **Import from the terminal apps** option or its `outpost-import` command. Sign-ins are never copied, so you sign in to Codex again in Outpost. The import reads from this app, so keep it installed until you have checked the result in Outpost.
 
-For what is copied and how, see [Coming from the terminal add-ons](https://github.com/incognitojam/home-assistant-addons/blob/main/outpost/DOCS.md#coming-from-the-terminal-add-ons) in Outpost's documentation.
+For what is copied and how, see [Coming from the terminal apps](https://github.com/incognitojam/home-assistant-addons/blob/main/outpost/DOCS.md#coming-from-the-terminal-apps) in Outpost's documentation.
 
 ## Security Notes
 

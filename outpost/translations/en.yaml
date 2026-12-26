@@ -11,10 +11,10 @@ configuration:
   t3_connect_email:
     name: T3 Connect account email
     description: >-
-      Verified email address of your T3 account. On start, the add-on asks that
+      Verified email address of your T3 account. On start, the app asks that
       account to add this machine to T3 Connect, and logs a code to check before
       you approve it from a signed-in device. Whoever owns this address can
-      control the add-on, so check it carefully. Only needed to make the
+      control the app, so check it carefully. Only needed to make the
       request: once linked, the field can be empty. To unlink, deregister the
       machine in a T3 Code app.
   lan_access:
@@ -32,10 +32,10 @@ configuration:
       Remote Control. Leave empty to sign in from T3 Code. Accepts a !secret
       reference.
   import_terminal_addons:
-    name: Import from the terminal add-ons
+    name: Import from the terminal apps
     description: >-
       On start, copy Claude Code's and Codex's history and memory from this
-      repository's terminal add-ons, once each, through a temporary backup
+      repository's terminal apps, once each, through a temporary backup
       that briefly holds their sign-ins unencrypted. See the documentation.
   claude_history_retention_days:
     name: Claude history retention (days)

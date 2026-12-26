@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- Outpost no longer restarts T3 Code itself after a crash: the app stops with it. Turn on **Watchdog** to have Home Assistant start it again.
+- The documentation and log messages now say "app" instead of "add-on", as Home Assistant does.
+
 ## 0.2.0
 
 - **T3 Code now updates from the T3 Code app.** When a newer T3 Code is out, the app offers to update this server, as it does for a T3 Code server on a computer, and Outpost keeps that version across restarts and add-on updates. Add-on updates no longer change the T3 Code version of an existing install. See "Updates" in the documentation.

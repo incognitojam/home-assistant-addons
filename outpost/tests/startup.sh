@@ -5,9 +5,9 @@
 # Needs no Supervisor, credentials or T3 account. It checks that the image's
 # T3 Code is copied into /data and started through T3 Code's launcher, which
 # offers self-update, that a version already in /data wins over the image's,
-# that a killed server is started again, that the server keeps its identity
-# and /config project
-# when the container is replaced, answers nothing outside the container with
+# that a killed server stops the container non-zero and a stop is clean, that
+# the server keeps its identity and /config project when the container is
+# replaced, answers nothing outside the container with
 # LAN access off, rejects unauthenticated requests with it on, and exports
 # the Claude token option without logging it.
 set -euo pipefail
@@ -243,19 +243,6 @@ docker exec "${run_id}-a" bash -c '
 ' || fail "a global npm install did not land in /data/npm on the agents' PATH"
 pass "global npm installs land in /data/npm and are on the agents' PATH"
 
-# The server dies: the launcher exits, and the add-on starts it again.
-docker exec "${run_id}-a" pkill -KILL -f '/t3 serve$'
-wait_for_log "${run_id}-a" 'T3 Code stopped unexpectedly' 30
-for _ in $(seq 1 60); do
-    [[ "$(docker logs "${run_id}-a" 2>&1 | grep -c 'Listening on http://127\.0\.0\.1:3773')" -ge 2 ]] && break
-    sleep 1
-done
-[[ "$(docker logs "${run_id}-a" 2>&1 | grep -c 'Listening on http://127\.0\.0\.1:3773')" -ge 2 ]] \
-    || fail "the server was not started again after it was killed"
-got="$(capability "${run_id}-a")"
-[[ "${got}" == "boot-service" ]] || fail "after a restart, the server does not advertise self-update: ${got}"
-pass "a killed server is started again and still advertises self-update"
-
 # The owner renames both in T3 Code; the add-on must keep those names.
 docker exec "${run_id}-a" bash -c 't3 environment name -- "Owner Env" && t3 project rename -- /config "Owner Project"' >/dev/null
 
@@ -275,6 +262,20 @@ docker exec "${run_id}-a" bash -c '
         done
     done
 '
+
+# The server dies: the launcher exits, and the container exits with it,
+# non-zero, for Home Assistant's Watchdog to start it again.
+docker exec "${run_id}-a" pkill -KILL -f '/t3 serve$'
+for _ in $(seq 1 30); do
+    [[ "$(docker inspect --format '{{.State.Running}}' "${run_id}-a")" == "false" ]] && break
+    sleep 1
+done
+got="$(docker inspect --format '{{.State.Running}} {{.State.ExitCode}}' "${run_id}-a")"
+[[ "${got}" == false* && "${got}" != "false 0" ]] \
+    || fail "after the server was killed, expected the container to exit non-zero, got: ${got}"
+grep -qE 'T3 Code stopped \(exit code [1-9]' <<< "$(docker logs "${run_id}-a" 2>&1)" \
+    || fail "the log does not say T3 Code stopped with its exit code"
+pass "a killed server stops the container with a non-zero exit code"
 
 # 2. Replace the container on the same /data. The token now comes from
 # /data/options.json, the file the Supervisor writes, not the environment.
@@ -457,6 +458,20 @@ mode="$(docker exec "${run_id}-e" jq -r '.defaultRuntimeMode // "unset"' /data/t
 [[ "${mode}" == "auto" ]] || fail "a saved defaultRuntimeMode 'auto' became '${mode}' across a restart"
 pass "a saved default access mode, including auto, is untouched across a restart"
 
+# Stopping the container stops the running server cleanly and quickly.
+for _ in $(seq 1 90); do
+    [[ "$(docker logs "${run_id}-e" 2>&1 | grep -c 'Listening on http://127\.0\.0\.1:3773')" -ge 2 ]] && break
+    sleep 1
+done
+# Exit code 0 means it stopped by itself, before Docker's SIGKILL after 30s.
+# Usually that takes about 5s; just after a start it can take 20s, as in 0.2.0.
+started=$(date +%s)
+docker stop -t 30 "${run_id}-e" >/dev/null
+took=$(( $(date +%s) - started ))
+got="$(docker inspect --format '{{.State.ExitCode}}' "${run_id}-e")"
+[[ "${got}" == "0" ]] || fail "stopping the container exited with code ${got} after ${took}s, expected 0"
+pass "stopping the container stops the server cleanly (exit 0 in ${took}s)"
+
 # 6. A version in /data wins over the image's, here an older one: a stand-in
 # for 0.0.1 that records how it was run, then runs the image's T3 Code.
 docker rm -f "${run_id}-e" >/dev/null
@@ -476,16 +491,28 @@ STUB
 ' >/dev/null 2>&1
 start "${run_id}-f"
 wait_for_log "${run_id}-f" 'Starting T3 Code 0\.0\.1 on port' 60
-docker exec "${run_id}-f" t3 --version >/dev/null
-sleep 3
-got="$(docker exec "${run_id}-f" bash -c 'cat /data/stand-in-ran; ls /data/t3/runtime/versions')"
+# The stand-in reports the image's version, so T3 Code's launcher refuses it
+# and exits, and the app exits with it. Wait for that, then read /data from a
+# new container, so nothing races the exit.
+for _ in $(seq 1 60); do
+    [[ "$(docker inspect --format '{{.State.Running}}' "${run_id}-f")" == "false" ]] && break
+    sleep 1
+done
+[[ "$(docker inspect --format '{{.State.Running}}' "${run_id}-f")" == "false" ]] \
+    || fail "the launcher of a stand-in version kept running"
+in_data() {
+    docker run --rm --volume "${volume}:/data" --entrypoint "$1" "${IMAGE}" "${@:2}"
+}
+in_data t3 --version >/dev/null
+got="$(in_data bash -c 'cat /data/stand-in-ran; ls /data/t3/runtime/versions')"
 grep -qx -e '__service-launcher' <<< "${got}" || fail "the launcher was not started from the version in /data: ${got}"
 grep -qx -e '--version' <<< "${got}" || fail "the t3 wrapper did not run the version in /data: ${got}"
 if grep -qx -e "${seed}" <<< "${got}"; then
     fail "the image's T3 Code was copied in although /data has a version: ${got}"
 fi
-[[ "$(docker exec "${run_id}-f" jq -c . /data/t3/runtime/service-state.json)" == '{"protocol":4,"activeVersion":"0.0.1"}' ]] \
-    || fail "service-state.json was changed"
+got="$(in_data jq -c . /data/t3/runtime/service-state.json)"
+[[ "${got}" == '{"protocol":4,"activeVersion":"0.0.1"}' ]] \
+    || fail "service-state.json was changed: ${got}"
 pass "the version in /data wins over the image's, for the server and the t3 wrapper"
 
 echo "All startup checks passed"
