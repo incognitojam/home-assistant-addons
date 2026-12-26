@@ -1,4 +1,4 @@
-name: Update Outpost's T3 Code pin
+name: Update Outpost's T3 Code seed
 
 on:
   schedule:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       t3_release:
-        description: T3 Code release to pin, for example 0.1.17. Leave blank for the latest stable release.
+        description: T3 Code release to seed new installs with, for example 0.1.17. Leave blank for the latest stable release, taken once the seed is 3 or more stable releases behind it.
         required: false
         type: string
 
@@ -21,10 +21,16 @@ env:
   BRANCH: automation/update-outpost
   GH_REPO: ${{ github.repository }}
 
+# The pinned T3 Code is only the seed for new installs: installed servers
+# update themselves from the T3 Code app. So the pull request is opened only
+# once the seed is 3 or more stable releases behind T3 Code's latest (or on a
+# new minor version); see .github/scripts/update-outpost.sh.
+#
 # Uses the same GitHub App as the Codex update, because GITHUB_TOKEN's pull
 # requests don't get a usable CI check. Unlike the Codex update, this one does
-# not enable auto-merge: a T3 Code release changes the whole server, including
-# its data, so a person merges it after CI passes, which publishes the release.
+# not enable auto-merge: a person checks the release notes and merges after CI
+# passes, which publishes the release. Opening or updating the pull request
+# posts to Discord (the DISCORD_WEBHOOK_URL secret; skipped when unset).
 jobs:
   update:
     name: Update and open pull request
@@ -49,7 +55,7 @@ jobs:
         with:
           token: ${{ steps.app.outputs.token }}
 
-      - name: Update pinned T3 Code release
+      - name: Update the T3 Code seed
         id: update
         env:
           T3_RELEASE_OVERRIDE: ${{ inputs.t3_release }}
@@ -58,10 +64,10 @@ jobs:
           UPSTREAM_TOKEN: ${{ github.token }}
         run: .github/scripts/update-outpost.sh
 
-      # main already pins this release or a newer one (for example after a
+      # main already seeds this release or a newer one (for example after a
       # bump by hand), so an open pull request from an earlier run is stale.
       - name: Close a stale pull request
-        if: steps.update.outputs.changed == 'false'
+        if: steps.update.outputs.stale == 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
@@ -69,10 +75,11 @@ jobs:
           if [[ -n "${number}" ]]; then
             pinned="$(awk -F= '/^ARG T3_VERSION=/ { print $2; exit }' outpost/Dockerfile)"
             gh pr close "${number}" --delete-branch \
-              --comment "Closing: main already pins T3 Code ${pinned}, so this update is no longer needed."
+              --comment "Closing: main already seeds new installs with T3 Code ${pinned}, so this update is no longer needed."
           fi
 
       - name: Open or update pull request
+        id: pr
         if: steps.update.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
@@ -83,7 +90,7 @@ jobs:
           PREVIOUS_ADDON_VERSION: ${{ steps.update.outputs.previous_addon_version }}
           REQUESTED_RELEASE: ${{ inputs.t3_release }}
         run: |
-          title="outpost: update T3 Code to ${T3_RELEASE} (${ADDON_VERSION})"
+          title="outpost: seed new installs with T3 Code ${T3_RELEASE} (${ADDON_VERSION})"
           number="$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[0].number // empty')"
 
           # Closing a pull request for a T3 Code release without merging it
@@ -91,7 +98,7 @@ jobs:
           # that names the release does.
           if [[ -z "${number}" && -z "${REQUESTED_RELEASE}" ]]; then
             skipped="$(gh pr list --head "${BRANCH}" --state closed --limit 50 --json title,mergedAt \
-              --jq "[.[] | select(.mergedAt == null and (.title | contains(\"T3 Code to ${T3_RELEASE} \")))] | length")"
+              --jq "[.[] | select(.mergedAt == null and (.title | contains(\"with T3 Code ${T3_RELEASE} \")))] | length")"
             if [[ "${skipped}" != "0" ]]; then
               echo "A pull request for T3 Code ${T3_RELEASE} was closed without merging; skipping this release."
               exit 0
@@ -106,7 +113,7 @@ jobs:
               && git fetch --depth=1 origin "${BRANCH}" \
               && git show FETCH_HEAD:outpost/Dockerfile | grep -qx "ARG T3_VERSION=${T3_RELEASE}" \
               && git show FETCH_HEAD:outpost/config.yaml | grep -qx "version: \"${ADDON_VERSION}\""; then
-            echo "#${number} already pins T3 Code ${T3_RELEASE} as add-on ${ADDON_VERSION}."
+            echo "#${number} already seeds T3 Code ${T3_RELEASE} as add-on ${ADDON_VERSION}."
             exit 0
           fi
 
@@ -117,15 +124,37 @@ jobs:
           git push --force origin "${BRANCH}"
 
           body="$(printf '%s\n' \
-            "Updates the T3 Code server that Outpost runs and releases the add-on." \
+            "Moves the T3 Code that new Outpost installs start with (the seed in the image) and releases the add-on. Installed servers update from the T3 Code app and are not affected." \
             "" \
-            "- T3 Code: \`${PREVIOUS_T3_RELEASE}\` → \`${T3_RELEASE}\` ([release notes](https://github.com/pingdotgg/t3code/releases/tag/v${T3_RELEASE}))" \
+            "- T3 Code seed: \`${PREVIOUS_T3_RELEASE}\` → \`${T3_RELEASE}\` ([release notes](https://github.com/pingdotgg/t3code/releases/tag/v${T3_RELEASE}))" \
             "- Add-on: \`${PREVIOUS_ADDON_VERSION}\` → \`${ADDON_VERSION}\`" \
             "- Checksums from the release's \`SHA256SUMS\`." \
             "" \
             "Opened by the [Update T3 Code](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) workflow. Check the release notes, then merge once CI passes; merging publishes the release.")"
           if [[ -n "${number}" ]]; then
             gh pr edit "${number}" --title "${title}" --body "${body}"
+            action="updated"
           else
             gh pr create --base main --head "${BRANCH}" --title "${title}" --body "${body}"
+            action="opened"
           fi
+          url="$(gh pr view "${BRANCH}" --json url --jq .url)"
+          {
+            echo "action=${action}"
+            echo "url=${url}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Notify Discord
+        if: steps.pr.outputs.url != ''
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          ACTION: ${{ steps.pr.outputs.action }}
+          PR_URL: ${{ steps.pr.outputs.url }}
+          T3_RELEASE: ${{ steps.update.outputs.t3_release }}
+        run: |
+          if [[ -z "${DISCORD_WEBHOOK_URL}" ]]; then
+            exit 0
+          fi
+          content="Outpost: ${ACTION} the pull request to seed new installs with T3 Code ${T3_RELEASE}. ${PR_URL}"
+          jq -n --arg content "${content}" '{content: $content, allowed_mentions: {parse: []}}' \
+            | curl -fsS -m 30 -o /dev/null -H "Content-Type: application/json" --data-binary @- "${DISCORD_WEBHOOK_URL}"

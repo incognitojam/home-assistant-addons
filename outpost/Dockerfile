@@ -8,7 +8,9 @@ ARG CLI_VERSION=5.2.0
 ARG CLI_SHA256_AMD64=701be67aee9f1e092254097a40d006b450d1578641a262258b182237987e7479
 ARG CLI_SHA256_AARCH64=af8c03ccddb65d223d7b7dab1570197b8a2ff8fc7139c1db054d08a91a4f8073
 # T3 Code release from https://github.com/pingdotgg/t3code/releases, with the
-# archive checksums published in that release's SHA256SUMS.
+# archive checksums published in that release's SHA256SUMS. This is only the
+# seed: run.sh copies it into /data on an install that has no T3 Code there
+# yet, and from then on the T3 Code app updates the server.
 ARG T3_VERSION=0.1.18
 ARG T3_SHA256_ARM64=2ca70437fa3e5ab01db0c9f97a8d4a8e9cd5f774815522816536f1ba6ed09bb5
 ARG T3_SHA256_X64=f0e117ca1fd9319a6161db432f99db7f51ef26d59e1efdb5dd3001eab97f75b2
@@ -81,16 +83,20 @@ RUN set -eux; \
     chmod a+x /usr/bin/ha; \
     ha help >/dev/null
 
+# The version run.sh seeds /data/t3/runtime/versions/ with.
+ENV OUTPOST_T3_SEED_VERSION=${T3_VERSION}
+
 COPY t3-wrapper.sh /usr/local/bin/t3
 COPY run.sh /run.sh
 COPY home-assistant-context.md /opt/home-assistant-context.md
 COPY outpost-import.sh /usr/local/bin/outpost-import
 COPY import-archive.py /opt/outpost/import-archive.py
 COPY claude-retention.sh /opt/outpost/claude-retention.sh
+COPY t3-runtime.sh /opt/outpost/t3-runtime.sh
 COPY health.py /opt/outpost/health.py
 COPY systemd-inhibit.sh /usr/local/bin/systemd-inhibit
 RUN chmod a+x /usr/local/bin/t3 /run.sh /usr/local/bin/outpost-import /usr/local/bin/systemd-inhibit \
-    && chmod 644 /opt/home-assistant-context.md /opt/outpost/import-archive.py /opt/outpost/claude-retention.sh /opt/outpost/health.py
+    && chmod 644 /opt/home-assistant-context.md /opt/outpost/import-archive.py /opt/outpost/claude-retention.sh /opt/outpost/t3-runtime.sh /opt/outpost/health.py
 
 WORKDIR /config
 

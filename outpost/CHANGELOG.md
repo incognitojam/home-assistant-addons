@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0
+
+- **T3 Code now updates from the T3 Code app.** When a newer T3 Code is out, the app offers to update this server, as it does for a T3 Code server on a computer, and Outpost keeps that version across restarts and add-on updates. Add-on updates no longer change the T3 Code version of an existing install. See "Updates" in the documentation.
+- The first start after this update copies T3 Code into the add-on's storage, so it takes a little longer than usual.
+- The add-on's data grows by about 0.5 to 1 GB: T3 Code keeps each version it runs in `/data/t3/runtime/versions` (about 500 MB each), the current one and the previous one for rolling back.
+- If T3 Code stops unexpectedly, Outpost starts it again after a few seconds; after 5 stops within 10 minutes the add-on stops.
+- With **Watchdog** on, the health check reports healthy while T3 Code is updating its server, so an update isn't cut short by a restart.
+
 ## 0.1.4
 
 ### Maintenance

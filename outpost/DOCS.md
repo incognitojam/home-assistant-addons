@@ -1,6 +1,6 @@
 # Outpost for T3 Code
 
-> **Unofficial.** Outpost is not affiliated with, endorsed by or maintained by T3 Tools, Inc., which owns the T3 Code and T3 Connect names. It runs the official T3 Code release, unmodified, downloaded from [T3 Code's GitHub releases](https://github.com/pingdotgg/t3code/releases) and checked against their published checksums.
+> **Unofficial.** Outpost is not affiliated with, endorsed by or maintained by T3 Tools, Inc., which owns the T3 Code and T3 Connect names. It runs the official T3 Code release, unmodified: the add-on image carries one downloaded from [T3 Code's GitHub releases](https://github.com/pingdotgg/t3code/releases) and checked against their published checksums, and later versions come from T3 Code's own server update.
 
 Outpost is a Home Assistant add-on that runs a [T3 Code](https://github.com/pingdotgg/t3code) server on your Home Assistant machine. From the T3 Code app on your computer or phone, you can then run Claude Code or Codex agents that work directly on your Home Assistant configuration in `/config`, check it, and reload or restart Home Assistant.
 
@@ -187,7 +187,7 @@ Names longer than 64 characters, or containing control characters, aren't used: 
 
 Everything persists in the add-on's private storage, `/data`, and survives restarts and updates:
 
-- `/data/t3`: T3 Code's database (projects, threads), pairings, settings, and its T3 Connect key.
+- `/data/t3`: T3 Code's database (projects, threads), pairings, settings, and its T3 Connect key. `/data/t3/runtime/versions` holds the T3 Code server itself, about 500 MB per version: the one running and, after an update, the previous one, which T3 Code keeps for rolling back.
 - `/data/home`: the home directory, with the Claude Code and Codex installations and their sign-ins (`.claude`, `.codex`).
 - `/data/npm`: global npm packages agents install, such as MCP servers. The image includes `npm`, `npx` and `sqlite3`. Commands installed here or in `/data/home/.local/bin` are found after the image's own, so they can't replace `t3`, `ha`, `git`, `node`, `npm` or any other command the image provides.
 - `/data/options.json`: written by the Supervisor at each start, with your options, including the Claude token. The add-on reads its options from this file, and passes the token to T3 Code in its environment, so agents can read it with `env`.
@@ -204,11 +204,19 @@ Agents work in `/config`, which belongs to Home Assistant's own backups. Anythin
 
 ## Updates
 
-New add-on versions bring new T3 Code versions after they have been tested. Running `t3 update` in the add-on is refused, and T3 Code's in-app server update doesn't apply here. Claude Code and Codex update themselves, or with **Update now** on their cards in **Settings → Providers**.
+The T3 Code server updates from the T3 Code app, as a T3 Code server installed on a computer does: when a newer T3 Code is out, the app offers to update this environment's server. T3 Code downloads the new version into `/data/t3/runtime/versions`, backs up its database, starts the new version and switches to it once it is ready, or goes back to the old version if it isn't. Updating the add-on doesn't change the T3 Code version: the version in the add-on's data is kept, even when the add-on image carries a newer one. The image's copy is only what a new install starts with; on the first start it is copied into `/data`, which takes a little longer than later starts.
+
+Running `t3 update` in the add-on is refused, because it would only download a version the server doesn't switch to; update from the app.
+
+To do this, Outpost starts T3 Code through T3 Code's own service launcher (`t3 __service-launcher`), the program a normally installed T3 Code server runs under. That is an internal T3 Code command, not a documented interface, so a future T3 Code release could change or stop accepting it. If that happens, the app's update is refused and the server keeps running the version it has; Outpost would then need a release to follow.
+
+If T3 Code stops unexpectedly, Outpost starts it again after a few seconds. After 5 unexpected stops within 10 minutes the add-on stops, so Home Assistant shows it as stopped; the log says why.
+
+Claude Code and Codex update themselves, or with **Update now** on their cards in **Settings → Providers**.
 
 ## Watchdog
 
-Turn on **Watchdog** on the add-on's **Info** tab. Home Assistant then restarts the add-on when it stops, and also when T3 Code is still running but no longer answers: it checks every 2 minutes and restarts after two failed checks in a row. The check asks only whether T3 Code answers inside the add-on, so it works with LAN access off and makes T3 Code reachable to nothing new.
+Turn on **Watchdog** on the add-on's **Info** tab. Home Assistant then restarts the add-on when it stops, and also when T3 Code is still running but no longer answers: it checks every 2 minutes and restarts after two failed checks in a row. While T3 Code is updating its server, the check reports healthy, so a slow database migration isn't interrupted. The check asks only whether T3 Code answers inside the add-on, so it works with LAN access off and makes T3 Code reachable to nothing new.
 
 ## Limits
 

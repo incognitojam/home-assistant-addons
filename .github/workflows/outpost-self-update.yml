@@ -1,0 +1,104 @@
+name: Outpost self-update compatibility
+
+# Checks that the released Outpost can update its T3 Code server to T3 Code's
+# latest stable release, as the T3 Code app does, and keeps it across a
+# restart. It depends on an external release, so it runs on a schedule, not
+# on pull requests. A failure posts to Discord.
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: T3 Code version to update to, for example 0.1.19. Leave blank for the latest stable release.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: outpost-self-update
+  cancel-in-progress: false
+
+jobs:
+  versions:
+    name: Read versions
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    outputs:
+      addon: ${{ steps.read.outputs.addon }}
+      target: ${{ steps.read.outputs.target }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Read the add-on version and the target release
+        id: read
+        env:
+          TARGET_INPUT: ${{ inputs.target }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          addon="$(awk -F': *' '/^version:/ { gsub(/"/, "", $2); print $2; exit }' outpost/config.yaml)"
+          target="${TARGET_INPUT#v}"
+          if [[ -z "${target}" ]]; then
+            # GitHub's latest release is the stable channel.
+            target="$(gh api repos/pingdotgg/t3code/releases/latest --jq .tag_name)"
+            target="${target#v}"
+          fi
+          for v in "${addon}" "${target}"; do
+            [[ "${v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid version: ${v}" >&2; exit 1; }
+          done
+          echo "Outpost ${addon}, T3 Code ${target}"
+          { echo "addon=${addon}"; echo "target=${target}"; } >> "${GITHUB_OUTPUT}"
+
+  test:
+    name: Self-update (${{ matrix.arch }})
+    needs: versions
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, aarch64]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Pull the published image, or build it
+        env:
+          IMAGE: ghcr.io/incognitojam/${{ matrix.arch }}-outpost:${{ needs.versions.outputs.addon }}
+        run: |
+          if docker pull "${IMAGE}"; then
+            docker tag "${IMAGE}" local/outpost:self-update
+          else
+            echo "${IMAGE} is not published; building it from this commit."
+            docker build --build-arg "BUILD_ARCH=${{ matrix.arch }}" -t local/outpost:self-update ./outpost
+          fi
+
+      - name: Update T3 Code from the app's request
+        env:
+          IMAGE: local/outpost:self-update
+          TARGET: ${{ needs.versions.outputs.target }}
+        run: outpost/tests/self-update.sh
+
+  notify:
+    name: Notify Discord
+    needs: [versions, test]
+    if: failure()
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: Post the failure
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          ADDON: ${{ needs.versions.outputs.addon }}
+          TARGET: ${{ needs.versions.outputs.target }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [[ -z "${DISCORD_WEBHOOK_URL}" ]]; then
+            exit 0
+          fi
+          content="Outpost self-update check failed: Outpost ${ADDON:-unknown} updating T3 Code to ${TARGET:-unknown}. ${RUN_URL}"
+          jq -n --arg content "${content}" '{content: $content, allowed_mentions: {parse: []}}' \
+            | curl -fsS -m 30 -o /dev/null -H "Content-Type: application/json" --data-binary @- "${DISCORD_WEBHOOK_URL}"

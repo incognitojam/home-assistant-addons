@@ -38,7 +38,7 @@ See the [Claude Code user guide](claude-terminal/DOCS.md) for installation, sign
 
 ### Outpost for T3 Code
 
-Runs a [T3 Code](https://github.com/pingdotgg/t3code) server on your Home Assistant machine, so the T3 Code apps on your other devices can run Claude Code and Codex on your Home Assistant configuration. Reached through T3 Connect or, optionally, your LAN.
+Runs a [T3 Code](https://github.com/pingdotgg/t3code) server on your Home Assistant machine, so the T3 Code apps on your other devices can run Claude Code and Codex on your Home Assistant configuration. Reached through T3 Connect or, optionally, your LAN; the T3 Code app updates the server.
 
 **Unofficial:** not affiliated with, endorsed by or maintained by T3 Tools, Inc.
 
